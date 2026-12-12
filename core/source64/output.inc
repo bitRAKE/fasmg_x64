@@ -25,26 +25,11 @@ create_output_area:
 	jz	create_first_output_area
 	push	rcx
 	lea	rcx,[rax+sizeof.OutputArea*2]
-	cmp	rcx,[output_areas_list_end]
+	cmp	rcx,[output_areas.memory_end]
 	jbe	get_next_output_entry
-	mov	rax,[output_areas_list]
-	sub	rcx,rax
-	sub	[current_output_area_entry],rax
-	sub	[initial_output_area_entry],rax
-	sub	[output_areas_list_end],rax
-	call	grow_stack
-	mov	[output_areas_list],rax
-	add	[current_output_area_entry],rax
-	add	[initial_output_area_entry],rax
-	add	rax,rcx
-	mov	rdi,rax
-	mov	rax,[output_areas_list_end]
-	mov	[output_areas_list_end],rdi
-	sub	rcx,rax
-	sub	rdi,rcx
-	shr	ecx,2
-	xor	eax,eax
-	rep	stosd
+	sub	rcx,[output_areas.memory_start]
+	lea	rdx,[output_areas]
+	call	grow_workspace
 	mov	rax,[current_output_area_entry]
     get_next_output_entry:
 	add	rax,sizeof.OutputArea
@@ -58,31 +43,23 @@ create_output_area:
 	mov	r10d,[rdi+AreaHeader.base_address_length]
 	sub	rcx,r10
 	jz	prior_uninitialized_length_ok
-	and	dword [prior_uninitialized_length],0
-	and	dword [prior_uninitialized_length+4],0
+	mov	[prior_uninitialized_length],0
     prior_uninitialized_length_ok:
-	add	dword [prior_uninitialized_length],ebx
-	adc	dword [prior_uninitialized_length+4],0
-	xor	edx,edx
-	add	ecx,ebx
-	adc	edx,0
-	add	ecx,dword [rax-sizeof.OutputArea+OutputArea.cached_offset]
-	adc	edx,dword [rax-sizeof.OutputArea+OutputArea.cached_offset+4]
-	mov	dword [rax+OutputArea.cached_offset],ecx
-	mov	dword [rax+OutputArea.cached_offset+4],edx
+	add	[prior_uninitialized_length],rbx
+	add	rcx,rbx
+	add	rcx,[rax-sizeof.OutputArea+OutputArea.cached_offset]
+	mov	[rax+OutputArea.cached_offset],rcx
 	pop	rcx
 	jmp	new_output_entry_ready
     another_initial_output_area:
 	pop	rcx
 	jmp	create_initial_output_area
     create_first_output_area:
-	mov	rax,[output_areas_list]
+	mov	rax,[output_areas.memory_start]
     create_initial_output_area:
 	mov	[initial_output_area_entry],rax
-	and	dword [rax+OutputArea.cached_offset],0
-	and	dword [rax+OutputArea.cached_offset+4],0
-	and	dword [prior_uninitialized_length],0
-	and	dword [prior_uninitialized_length+4],0
+	mov	[rax+OutputArea.cached_offset],0
+	mov	[prior_uninitialized_length],0
     new_output_entry_ready:
 	mov	[current_output_area_entry],rax
 	lea	rbx,[rax+OutputArea.definition]

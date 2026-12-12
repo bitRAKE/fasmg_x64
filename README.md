@@ -55,13 +55,24 @@ must reproduce the ordinary executable byte for byte.
 
 ## Memory options for the 64-bit core
 
-The normal command line uses the process heap. For a controlled
-comparison, `-a64` allocates an initial 64 MiB symbol arena using ordinary
-pages. `-l64` requests the same arena using Windows large pages.
+The ten native workspaces and output table reserve about 44 GiB of
+virtual address space in total. They commit 84 KiB initially and grow
+in place. The symbol tree starts on the process heap by default.
+
+Use `-m` to try a read-only mapping for each source file of 64 KiB or
+more. The assembler releases the view after tokenization. Small files
+and failed mapping requests use buffered reads. Keep buffered reads for
+unreliable storage because an I/O failure while accessing a live view
+can raise an unhandled Windows in-page exception. Binary `file` directives
+retain their range cache.
+
+For a controlled comparison, `-a64` allocates an initial 64 MiB symbol arena
+using ordinary pages. `-l64` requests the same arena using Windows large pages.
 Both options are exclusive, accept 1–4095 MiB and allow the symbol tree
-to grow into heap blocks. Other buffers continue to use the heap.
+to grow into heap blocks. These options affect only the symbol tree.
 
 ```powershell
+.\fasmg.exe -m source.asm mapped.bin
 .\fasmg.exe -a64 source.asm ordinary.bin
 .\fasmg.exe -l64 source.asm large.bin
 ```
@@ -77,9 +88,11 @@ on a machine supporting 2 MiB large pages.
 The separate [buffer test](tests/large_buffers.py) compares 512 MiB of
 initialized virtual areas. Its optional second run retains 4,224 MiB of
 data and checks a small marker file after all areas have been populated.
+It also opens a sparse 2 GiB mapped source containing an early EOF.
 For the larger test use 64-bit Python and leave at least 10 GiB of RAM
 and commit headroom available. The `--large-source` flag writes a temporary
-source with 256 MiB of literal lines, then times each host four times.
+source with 256 MiB of literal lines, then compares Win32x64, native and native
+`-m` over six rounds.
 
 ```powershell
 py -3 tests\large_buffers.py
@@ -156,9 +169,10 @@ internal data formats, host interface and remaining work. The two AMD64 hosts us
 - The native core assumes one thread owns the assembly state. It favors
   throughput on modern x64 CPUs with ample RAM. Symbol tables use aligned
   pointers and occupancy masks. The assembler copies source entries with
-  SSE2, scans long quoted literals in 16-byte chunks, uses 64-bit
-  mantissa products and grows working buffers geometrically.
-  The changes require no optional CPU extensions beyond baseline AMD64.
+  SSE2 and uses 64-bit mantissa products. Startup checks CPU features and
+  OS register support before selecting AVX2 or AVX-512F/BW for long
+  quoted literals and wide-integer rounding. Baseline AMD64 remains
+  supported. The native floating-point format retains 128 mantissa bits.
 - The [Windows host](core/source64/windows) targets the PE32+ console
   subsystem 10.0. It requests high-entropy ASLR and NX, with a preferred
   image base of `0x140000000` and DIR64 base relocations. Internal routines

@@ -30,14 +30,20 @@ create_string_map:
 	lea	rdi,[rbx+sizeof.Map]
 	xor	eax,eax
 	rep	stosq
+	mov	[rbx+Map.linked_blocks],rax
+    allocate_map_block:
+	; Keep both ends of a chain node in one 64-byte line. The block
+	; link consumes one qword, leaving 127 entries at either heap parity.
+	assert	sizeof.MapEntry = 32
 	mov	ecx,1000h
 	call	malloc_fixed
+	mov	rdx,[rbx+Map.linked_blocks]
 	mov	[rbx+Map.linked_blocks],rax
-	xor	edx,edx
 	mov	[rax],rdx
-	add	rax,10h
-	mov	[rbx+Map.free_space],rax
-	mov	[rbx+Map.free_space_length],1000h-10h
+	lea	rdx,[rax+8+31]
+	and	rdx,-32
+	mov	[rbx+Map.free_space],rdx
+	mov	[rbx+Map.free_space_length],127*sizeof.MapEntry
 	retn
 
 destroy_string_map:
@@ -154,14 +160,7 @@ put_into_map:
 	retn
     map_out_of_free_space:
 	push	rcx rdx
-	mov	ecx,1000h
-	call	malloc_fixed
-	mov	rdx,[rbx+Map.linked_blocks]
-	mov	[rbx+Map.linked_blocks],rax
-	mov	[rax],rdx
-	add	rax,10h
-	mov	[rbx+Map.free_space],rax
-	mov	[rbx+Map.free_space_length],1000h-10h
+	call	allocate_map_block
 	pop	rdx rcx
 	jmp	allocate_map_entry
 

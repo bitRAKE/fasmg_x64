@@ -53,12 +53,13 @@ def make_literal_source(path):
     return bytes(expected)
 
 
-def run(source, host, expected, minimum_commit, expect_limit=False):
+def run(source, host, expected, minimum_commit, expect_limit=False, mapped=False):
     folder = source.parent
     dest = folder / f'{host}.bin'
     dest.unlink(missing_ok=True)
+    flags = ['-m'] if mapped else []
     start = time.perf_counter()
-    with subprocess.Popen([ROOT / host, '-n', source, dest], cwd=folder,
+    with subprocess.Popen([ROOT / host, '-n', *flags, source, dest], cwd=folder,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         try:
             stdout, stderr = proc.communicate(timeout=120)
@@ -72,7 +73,8 @@ def run(source, host, expected, minimum_commit, expect_limit=False):
         if not c.windll.psapi.GetProcessMemoryInfo(c.c_void_p(int(proc._handle)),
                                                   c.byref(counters), counters.cb):
             raise c.WinError()
-    print(f'{host}  {source.name}  {elapsed:.3f} s  '
+    label = ' '.join([host, *flags])
+    print(f'{label}  {source.name}  {elapsed:.3f} s  '
           f'peak working set {counters.peak_working_set / MIB:.1f} MiB  '
           f'peak commit {counters.peak_commit / MIB:.1f} MiB  exit {proc.returncode}',
           flush=True)
@@ -110,15 +112,31 @@ def main():
             for host in hosts:
                 run(source, host, expected, count * AREA,
                     expect_limit=count == 33 and host == hosts[0])
+        if args.over_4g:
+            # A logical EOF at the front isolates the 2 GiB initial-size
+            # calculation from scanning and output. Only one page has data.
+            import msvcrt
+            source = Path(folder) / 'sparse-source.asm'
+            with source.open('wb') as stream:
+                handle = c.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+                returned = c.c_ulong()
+                if not c.windll.kernel32.DeviceIoControl(
+                        handle, 0x900C4, None, 0, None, 0, c.byref(returned), None):
+                    raise c.WinError()
+                stream.write(b'db 42\n\x1a')
+                stream.truncate(2048 * MIB)
+            run(source, hosts[1], b'*', 2048 * MIB, mapped=True)
         if args.large_source:
             source = Path(folder) / 'literal-256MiB.asm'
             expected = make_literal_source(source)
-            samples = {host: [] for host in hosts}
-            for index in range(4):
-                for host in (hosts if index % 2 == 0 else reversed(hosts)):
-                    samples[host].append(run(source, host, expected, 256 * MIB))
-            for host in hosts:
-                print(host, 'literal median', round(statistics.median(samples[host]), 3), 's')
+            variants = [(hosts[0], False), (hosts[1], False), (hosts[1], True)]
+            samples = {v: [] for v in variants}
+            for index in range(6):
+                order = variants[index % 3:] + variants[:index % 3]
+                for host, mapped in (order if index < 3 else reversed(order)):
+                    samples[host, mapped].append(run(source, host, expected, 256 * MIB, mapped=mapped))
+            for (host, mapped), times in samples.items():
+                print(host, '-m' if mapped else '', 'literal median', round(statistics.median(times), 3), 's')
 
 
 if __name__ == '__main__':

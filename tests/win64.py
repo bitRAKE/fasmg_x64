@@ -265,6 +265,90 @@ class Windows32x64(WindowsHost, unittest.TestCase):
 class WindowsAMD64(WindowsHost, unittest.TestCase):
     host = NATIVE
 
+    def test_growing_output_table(self):
+        # Fill several commit regions and reuse their definitions on pass 2.
+        source = self.work / 'areas.asm'
+        source.write_text('dd later\nrepeat 9000\norg 0\ndb % and 255\nend repeat\nlater = 123')
+        data, _ = self.compare(source)
+        self.assertEqual(data, struct.pack('<I', 123) + bytes(i % 256 for i in range(1, 9001)))
+
+    def test_mapped_sources(self):
+        self.assertIn(b'Usage:', self.run_assembler('-mx', code=1).stdout)
+        probe = self.work / 'mapped.exe'
+        self.run_assembler('-i', 'VERIFY_MAPPING = 1', SOURCE64, probe)
+        src = self.work / 'mapped.asm'
+        out = self.work / 'mapped.bin'
+        # End the view exactly on a page. Exercise every one-byte lookahead
+        # plus a long literal, paired quotes, embedded EOF and a broken string.
+        for tail in [b'1', b'1\r', b'1\n', b'1\r\n', b'1\x00bad', b'1\x1abad',
+                     b'"' + b'x'*4096 + b'"', b"'it''s'", b"'broken"]:
+            with self.subTest(tail=tail[-10:]):
+                src.write_bytes(b' '*(65536-3-len(tail)) + b'db ' + tail)
+                code = 2 if tail == b"'broken" else 0
+                ref = self.run_assembler(src, out, exe=REFERENCE, code=code)
+                if not code:
+                    expected = out.read_bytes()
+                    out.unlink()
+                result = self.run_assembler('-m', src, out, exe=probe, code=code)
+                self.assertEqual((result.stdout, result.stderr), (ref.stdout, ref.stderr))
+                if not code:
+                    self.assertEqual(out.read_bytes(), expected)
+        self.run_assembler('-M', SOURCE64, out, exe=probe)
+        self.assertEqual(out.read_bytes(), NATIVE.read_bytes())
+
+    def test_vector_dispatch(self):
+        # Inspect the 128-bit result directly. Output conversion to binary64
+        # would round away the sticky-bit differences we want to test.
+        hook = '  assemble:'
+        harness = """
+        mov ebx,1
+    next_length:
+        lea rsi,[tail_input]
+        lea eax,[rbx+20]
+        mov [rsi],eax
+        mov byte [rsi+rbx+7],80h
+        mov byte [rsi+rbx+23],80h
+        mov rdi,[temporary_floats]
+        push rbx rsi
+        call number_to_float
+        pop rsi rbx
+        cmp dword [rdi+FloatData.mantissa+12],0
+        jne bad_rounding
+        mov byte [rsi+4],1
+        push rbx rsi
+        call number_to_float
+        pop rsi rbx
+        cmp dword [rdi+FloatData.mantissa+12],1
+        jne bad_rounding
+        mov byte [rsi+4],0
+        mov byte [rsi+rbx+7],0
+        mov byte [rsi+rbx+23],0
+        inc ebx
+        cmp ebx,140
+        jbe next_length
+        jmp tails_checked
+    bad_rounding:
+        winapi ExitProcess,7
+    tails_checked:
+        """
+        asm = self.work / 'vector.asm'
+        asm.write_text(SOURCE64.read_text().replace(hook, harness + hook).replace(
+            "  include '../variables.inc'", "  include '../variables.inc'\n  tail_input rb 164"))
+        (self.work / 'fasmg.manifest').write_bytes(SOURCE64.with_suffix('.manifest').read_bytes())
+        src = self.work / 'literal.asm'
+        src.write_bytes(b"db '" + b"x"*4096 + b"''y'")
+        for width in (128, 256, 512):
+            with self.subTest(width=width):
+                probe = self.work / f'vector{width}.exe'
+                self.run_assembler('-i', f'VECTOR_LIMIT={width}', '-i', f'VERIFY_VECTOR={width}',
+                                   asm, probe, include=SOURCE64.parent)
+                out = self.work / f'vector{width}.bin'
+                result = subprocess.run([probe, '-n', src, out], timeout=30, capture_output=True)
+                if result.returncode == 5 and width > 128:
+                    self.skipTest(f'{width}-bit path unavailable on this host')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(out.read_bytes(), b'x'*4096 + b"'y")
+
     def test_image(self):
         image = NATIVE.read_bytes()
         def read(fmt, offset):
@@ -349,9 +433,31 @@ class WindowsAMD64(WindowsHost, unittest.TestCase):
         je check_size
         cmp ecx,2
         je check_directive
+        cmp ecx,4
+        je check_span
         lea rdx,[temporary_value]
         mov dword [rdx],03FFFFFFEh
         call convert_number_back
+        jmp probe_failed
+    check_span:
+        lea rdx,[assembly_workspace]
+        mov rbx,[rdx+Workspace.memory_start]
+        mov byte [rbx],42
+        lea rdi,[rbx+1]
+        mov ecx,20000h
+        call reserve_workspace
+        jnc probe_failed
+        cmp rbx,[rdx+Workspace.memory_start]
+        jne probe_failed
+        lea rax,[rbx+1]
+        cmp rdi,rax
+        jne probe_failed
+        cmp byte [rbx],42
+        jne probe_failed
+        cmp byte [rbx+20000h],0
+        jne probe_failed
+        mov ecx,MAX_BLOCK_SIZE
+        call reserve_workspace
         jmp probe_failed
     check_directive:
         mov rax,[directives_stack_base]
@@ -375,7 +481,7 @@ class WindowsAMD64(WindowsHost, unittest.TestCase):
         (self.work / 'fasmg.manifest').write_bytes(SOURCE64.with_suffix('.manifest').read_bytes())
         exe = self.work / 'capacity.exe'
         self.run_assembler(source, exe, include=SOURCE64.parent)
-        for mode in (1, 2, 3):
+        for mode in (1, 2, 3, 4):
             result = self.run_assembler(f'-p{mode}', source, 'unused.bin', code=3, exe=exe)
             self.assertIn(b'not enough memory', result.stderr)
 

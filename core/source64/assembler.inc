@@ -2,7 +2,7 @@
 ; RBP points to the character translation table. RSI and RDI normally
 ; walk packed token streams. Save full registers on the stack, including
 ; when preserving a caller's counter or intermediate arithmetic result.
-; R8-R11 and XMM0-XMM5 are volatile scratch. R12-R15 are reserved
+; R8-R11, vector registers 0-5 and K1-K2 are volatile. R12-R15 are reserved
 ; for the host. All state is private to one thread. Use plain loads
 ; and stores for exchanges. Memory XCHG implicitly locks the bus or
 ; cache line even without a LOCK prefix.
@@ -196,15 +196,9 @@ assembly_init:
 	call	malloc_fixed
 	mov	[temporary_floats],rax
 
-	mov	ecx,400
-	call	malloc_growable
-	mov	[output_areas_list],rax
-	mov	rdi,rax
-	add	rax,rcx
-	mov	[output_areas_list_end],rax
+	lea	rdx,[output_areas]
+	call	initialize_workspace
 	xor	eax,eax
-	shr	ecx,2
-	rep	stosd
 	mov	[number_of_line_embeddings],eax
 	mov	[virtual_area],rax
 
@@ -436,8 +430,8 @@ assembly_shutdown:
 	call	mfree
 	mov	rax,[line_embeddings]
 	call	mfree
-	mov	rax,[output_areas_list]
-	call	mfree
+	mov	rax,[output_areas.memory_start]
+	call	release_span
 	mov	rax,[directives_stack_base]
 	call	mfree
 	mov	rax,[counters_stack_base]
@@ -450,25 +444,25 @@ assembly_shutdown:
 	call	mfree
 
 	mov	rax,[preprocessing_workspace.memory_start]
-	call	mfree
+	call	release_span
 	mov	rax,[assembly_workspace.memory_start]
-	call	mfree
+	call	release_span
 	mov	rax,[identifier_workspace.memory_start]
-	call	mfree
+	call	release_span
 	mov	rax,[value_workspace.memory_start]
-	call	mfree
+	call	release_span
 	mov	rax,[expression_workspace.memory_start]
-	call	mfree
+	call	release_span
 	mov	rax,[calculation_workspace.memory_start]
-	call	mfree
+	call	release_span
 	mov	rax,[auxiliary_workspace.memory_start]
-	call	mfree
+	call	release_span
 	mov	rax,[calm_code_buffer.memory_start]
-	call	mfree
+	call	release_span
 	mov	rax,[calm_literals_buffer.memory_start]
-	call	mfree
+	call	release_span
 	mov	rax,[calm_auxiliary_buffer.memory_start]
-	call	mfree
+	call	release_span
 
 	mov	rax,[display_buffer]
 	call	mfree
@@ -1177,8 +1171,7 @@ initialize_workspace:
 ;  rdx - Workspace
 ; preserves: rbx, rdx, rsi, rdi
 	push	rdx
-	mov	ecx,1000h
-	call	malloc_growable
+	call	allocate_span
 	pop	rdx
 	mov	[rdx+Workspace.memory_start],rax
 	add	rax,rcx
@@ -1192,7 +1185,7 @@ reserve_workspace:
 ;  rcx = size of required reserve
 ; out:
 ;  cf set if workspace had to be expanded
-;  rdi - top of used workspace area (possibly relocated when cf is set)
+;  rdi - top of used workspace area (stable even across growth)
 ; preserves: rbx, rdx, rsi
 	mov	rax,[rdx+Workspace.memory_end]
 	sub	rax,rdi
@@ -1206,32 +1199,16 @@ reserve_workspace:
 	add	rcx,rax
 	jc	out_of_memory
 	call	growth_capacity
-	cmp	rdi,[rdx+Workspace.memory_start]
-	je	reestablish_workspace
-    expand_workspace:
-	mov	rax,[rdx+Workspace.memory_start]
-	sub	rdi,rax
+    grow_workspace:
+	; Commit only the additional pages. Entries and cursors stay valid.
 	push	rdx
-	call	realloc
+	mov	rax,[rdx+Workspace.memory_start]
+	mov	rdx,[rdx+Workspace.memory_end]
+	call	extend_span
 	pop	rdx
-    update_workspace:
-	mov	[rdx+Workspace.memory_start],rax
-	add	rdi,rax
-	add	rax,rcx
 	mov	[rdx+Workspace.memory_end],rax
 	stc
 	retn
-    reestablish_workspace:
-	push	rdx rcx
-	xor	r11d,r11d
-	mov	rax,[rdx+Workspace.memory_start]
-	mov	[rdx+Workspace.memory_start],r11
-	call	mfree
-	pop	rcx
-	call	malloc_growable
-	pop	rdx
-	xor	edi,edi
-	jmp	update_workspace
 
 ; RCX = required bytes including the used prefix. Grow by 50% so
 ; repeated appends have amortized constant cost. Only the extra space

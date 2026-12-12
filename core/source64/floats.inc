@@ -65,15 +65,62 @@ number_to_float:
 	sub	ecx,4
 	jz	unsigned_tail_ready
 	jc	unsigned_short_tail
-	xor	dl,dl
+	; RCX low bytes below the four rounding bytes contribute just
+	; one sticky bit. AL already holds its original low bit. Neither
+	; wide path changes the representation or rounds a second time.
+	test	al,1
+	jnz	unsigned_tail_ready
 	lea	rbx,[rsi-4]
+	cmp	ecx,32
+	jb	tail_qwords
+	cmp	[vector_bytes],32
+	jb	tail_qwords
+	je	tail_ymm
+	cmp	ecx,64
+	jb	tail_ymm
+    tail_zmm:
+	sub	rbx,64
+	vmovdqu32 zmm0,[rbx]
+	vptestmd k1,zmm0,zmm0
+	kortestw k1,k1
+	jnz	tail_vector_nonzero
+	sub	ecx,64
+	cmp	ecx,64
+	jae	tail_zmm
+	cmp	ecx,32
+	jb	tail_vector_done
+    tail_ymm:
+	sub	rbx,32
+	vmovdqu	ymm0,[rbx]
+	vptest	ymm0,ymm0
+	jnz	tail_vector_nonzero
+	sub	ecx,32
+	cmp	ecx,32
+	jae	tail_ymm
+    tail_vector_done:
+	vzeroupper
+    tail_qwords:
+	cmp	ecx,8
+	jb	tail_bytes
+	sub	rbx,8
+	cmp	qword [rbx],0
+	jne	tail_nonzero
+	sub	ecx,8
+	jmp	tail_qwords
+    tail_bytes:
+	test	ecx,ecx
+	jz	unsigned_tail_ready
     unsigned_tail_contraction:
 	dec	rbx
-	or	dl,[rbx]
-	loop	unsigned_tail_contraction
-	setnz	dl
-	and	dl,1
-	or	al,dl
+	cmp	byte [rbx],0
+	jne	tail_nonzero
+	dec	ecx
+	jnz	unsigned_tail_contraction
+	jmp	unsigned_tail_ready
+    tail_vector_nonzero:
+	vzeroupper
+    tail_nonzero:
+	or	al,1
 	jmp	unsigned_tail_ready
     unsigned_short_tail:
 	neg	cl

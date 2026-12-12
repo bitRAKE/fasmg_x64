@@ -27,6 +27,13 @@ section '.text' code readable executable
   start:
 
 	call	system_init
+	call	select_vector_width
+    if defined VERIFY_VECTOR
+	cmp	[vector_bytes],VERIFY_VECTOR shr 3
+	je	vector_verified
+	winapi	ExitProcess,5
+      vector_verified:
+    end if
 
 	call	get_arguments
 	mov	bl,al
@@ -318,12 +325,20 @@ section '.text' code readable executable
 	je	set_verbose_mode
 	cmp	al,'V'
 	je	set_verbose_mode
+	cmp	al,'m'
+	je	set_map_sources
+	cmp	al,'M'
+	je	set_map_sources
 	cmp	al,'n'
 	je	set_no_logo
 	cmp	al,'N'
 	jne	error_in_arguments
+    set_map_sources:
+	mov	[map_sources],1
+	jmp	check_flag_end
     set_no_logo:
 	or	[no_logo],-1
+    check_flag_end:
 	mov	al,[rsi]
 	cmp	al,20h
 	je	find_next_argument
@@ -515,8 +530,11 @@ section '.bss' readable writeable
   requested_privilege rd 4
   previous_privilege rd 4
   privilege_length dd ?
+  span_bias dd ?
   arena_bytes dd ?
   use_large_pages db ?
+  map_sources db ?
+  vector_bytes db ?
   align 8
   memory dq ?
   stdout dq ?
@@ -568,6 +586,9 @@ data import
 	       SetFilePointerEx,'SetFilePointerEx',\
 	       GetLargePageMinimum,'GetLargePageMinimum',\
 	       GetLastError,'GetLastError',\
+	       CreateFileMappingW,'CreateFileMappingW',\
+	       MapViewOfFile,'MapViewOfFile',\
+	       UnmapViewOfFile,'UnmapViewOfFile',\
 	       VirtualAlloc,'VirtualAlloc',\
 	       VirtualFree,'VirtualFree',\
 	       GetProcessHeap,'GetProcessHeap',\
@@ -588,6 +609,7 @@ end data
 
   _usage db 'Usage: fasmg source [output]',13,10
 	 db 'Optional settings:',13,10
+	 db '    -m          Map source files of at least 64 KiB for tokenization',13,10
 	 db '    -a MiB      Initial symbol arena using ordinary pages',13,10
 	 db '    -l MiB      Initial symbol arena using large pages (requires lock pages right)',13,10
 	 db '    -e limit    Set the maximum number of displayed errors (default 1)',13,10

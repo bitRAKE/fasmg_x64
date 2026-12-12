@@ -36,6 +36,48 @@ system_init:
 	mov	[timestamp],rax
 	retn
 
+ ; Select a common width for integer reductions and byte operations.
+ ; The optional build cap can only lower the host's detected capability.
+select_vector_width:
+	mov	[vector_bytes],16
+	xor	eax,eax
+	cpuid
+	cmp	eax,7
+	jb	vector_ready
+	mov	eax,1
+	cpuid
+	and	ecx,18000000h		; OSXSAVE and AVX
+	cmp	ecx,18000000h
+	jne	vector_ready
+	xor	ecx,ecx
+	xgetbv
+	mov	r8d,eax
+	and	eax,6
+	cmp	eax,6			; XMM and YMM enabled by the OS
+	jne	vector_ready
+	mov	eax,7
+	xor	ecx,ecx
+	cpuid
+	test	ebx,1 shl 5		; AVX2
+	jz	vector_ready
+	mov	[vector_bytes],32
+	and	r8d,0E6h
+	cmp	r8d,0E6h		; opmask, ZMM high halves and ZMM16..31
+	jne	vector_ready
+	and	ebx,40010000h
+	cmp	ebx,40010000h		; AVX512F and AVX512BW
+	jne	vector_ready
+	mov	[vector_bytes],64
+    vector_ready:
+    if defined VECTOR_LIMIT
+	assert	VECTOR_LIMIT = 128 | VECTOR_LIMIT = 256 | VECTOR_LIMIT = 512
+	cmp	[vector_bytes],VECTOR_LIMIT shr 3
+	jbe	vector_capped
+	mov	[vector_bytes],VECTOR_LIMIT shr 3
+      vector_capped:
+    end if
+	retn
+
 get_timestamp:
 	mov	eax,dword [timestamp]
 	mov	edx,dword [timestamp+4]
@@ -44,6 +86,51 @@ get_timestamp:
 ; Sizes of individual buffers are dwords. Pointers and the aggregate
 ; size of the process heap have no such restriction.
 MAX_BLOCK_SIZE = 0FFFFFFF0h
+
+; Stable 4 GiB address ranges for dword-sized workspaces. Windows backs
+; committed pages on first touch. No core cursors need relocation.
+allocate_span:
+	; Separate concurrently hot prefixes by five cache lines. One extra
+	; page covers any bias and page rounding throughout the reservation.
+	mov	r13d,[span_bias]
+	and	r13d,0FC0h
+	add	[span_bias],5*64
+	mov	r12,100001000h
+	winapi	VirtualAlloc,0,r12,MEM_RESERVE,PAGE_READWRITE
+	test	rax,rax
+	jz	out_of_memory
+	mov	r12,rax
+	lea	r14,[r13+1000h]
+	winapi	VirtualAlloc,r12,r14,MEM_COMMIT,PAGE_READWRITE
+	test	rax,rax
+	jz	out_of_memory
+	add	rax,r13
+	mov	ecx,1000h
+	retn
+extend_span:
+; RAX = base, RDX = old end, RCX = minimum new size. Return new end in RAX.
+	mov	r12d,MAX_BLOCK_SIZE
+	cmp	rcx,r12
+	ja	out_of_memory
+	add	rcx,0FFFFh
+	and	rcx,-10000h
+	lea	r13,[rax+rcx]
+	cmp	rcx,r12
+	cmovb	r12,rcx
+	add	r12,rax
+	lea	r14,[rdx+0FFFh]
+	and	r14,-1000h
+	sub	r13,r14
+	winapi	VirtualAlloc,r14,r13,MEM_COMMIT,PAGE_READWRITE
+	test	rax,rax
+	jz	out_of_memory
+	mov	rax,r12
+	retn
+release_span:
+	mov	r12,rax
+	and	r12,-1000h		; undo the sub-page bias
+	winapi	VirtualFree,r12,0,MEM_RELEASE
+	retn
 
 malloc:
 malloc_fixed:
@@ -125,6 +212,23 @@ read:
 	cmp	r12d,[transferred]
 	jne	interface_error
 	clc
+	retn
+; RBX = open input (no write sharing). Return a read-only view or zero.
+PAGE_READONLY = 2
+FILE_MAP_READ = 4
+map_source:
+	winapi	CreateFileMappingW,rbx,0,PAGE_READONLY,0,0,0
+	test	rax,rax
+	jz	map_source_done
+	mov	r12,rax
+	winapi	MapViewOfFile,r12,FILE_MAP_READ,0,0,0
+	mov	r13,rax
+	winapi	CloseHandle,r12
+	mov	rax,r13
+    map_source_done:
+	retn
+unmap_source:
+	winapi	UnmapViewOfFile,[source_text]
 	retn
 close:
 	winapi	CloseHandle,rbx

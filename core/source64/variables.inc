@@ -56,8 +56,7 @@ variables:
     first_error dq ?
 
     current_area dq ?
-    output_areas_list dq ?
-    output_areas_list_end dq ?
+    output_areas Workspace
     initial_output_area_entry dq ?
     current_output_area_entry dq ?
     prior_uninitialized_length dq ?

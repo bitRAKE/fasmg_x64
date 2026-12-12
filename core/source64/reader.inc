@@ -38,6 +38,23 @@ read_source:
 	jc	error_reading_file
 	test	rdx,rdx
 	jnz	out_of_memory
+	; One logical NUL and the minimum tokenization reserve.
+	cmp	eax,MAX_BLOCK_SIZE-23
+	ja	out_of_memory
+	cmp	eax,10000h
+	jb	buffer_source
+	cmp	[map_sources],0
+	je	buffer_source
+	push	rax
+	call	map_source
+	pop	rcx
+	test	rax,rax
+	jnz	tokenize_view
+    if defined VERIFY_MAPPING
+	winapi	ExitProcess,6
+    end if
+	mov	rax,rcx
+    buffer_source:
 	push	rax
 	xor	eax,eax
 	mov	rdx,rax
@@ -61,6 +78,18 @@ read_source:
 	mov	rax,[source_text]
 	call	mfree
 	pop	rsi
+	jmp	cache_source
+    tokenize_view:
+	mov	[source_text],rax
+	inc	ecx
+	mov	[source_text_length],ecx
+	push	rsi rbx
+	call	tokenize_source
+	call	unmap_source
+	pop	rbx
+	call	close
+	pop	rsi
+    cache_source:
 	mov	rax,[tokenization_buffer]
 	xor	ecx,ecx
 	mov	rbx,[file_source_cache]
@@ -117,14 +146,24 @@ use_source:
 
 tokenize_source:
 ; in:
-;  [source_text] - ASCIIZ text
-;  [source_text_length] = length of text (including terminating character)
+;  [source_text] - source bytes, possibly a view ending at a page boundary
+;  [source_text_length] = byte count including one logical NUL
+; R11 points just beyond the input. Never dereference the logical NUL.
 ; out:
 ;  [tokenization_buffer] - tokenized source
 ;  [tokenization_buffer_length] = length of tokenized source
+	; Reserve room for all remaining input plus one token. Cap the
+	; speculative extra capacity on large, mostly literal sources.
 	mov	ecx,[source_text_length]
-	shl	rcx,1
-	add	rcx,22
+	mov	eax,MAX_BLOCK_SIZE
+	cmp	ecx,MAX_BLOCK_SIZE-22
+	ja	out_of_memory
+	mov	edx,800000h
+	cmp	ecx,edx
+	cmovb	edx,ecx
+	lea	rcx,[rcx+rdx+22]
+	cmp	rcx,rax
+	cmova	rcx,rax
 	call	malloc_growable
 	mov	[tokenization_buffer],rax
 	mov	[tokenization_buffer_length],ecx
@@ -136,20 +175,20 @@ tokenize_source:
 	mov	rsi,[source_text]
 	mov	rdi,[tokenization_buffer]
 	mov	[last_token],0Ah
+	lea	r11,[rsi+r10-1]
     tokenize:
 	mov	rax,[buffer_end_offset]
 	add	rax,rsi
 	sub	rax,rdi
 	cmp	eax,22
 	jae	tokenization_buffer_reserve_ok
-	mov	rcx,rsi
-	sub	rcx,[source_text]
-	mov	eax,[source_text_length]
-	mov	r10d,[tokenization_buffer_length]
-	mul	r10
-	div	rcx
-	mov	rcx,rax
+	; RAX is the free capacity after accounting for the unread input.
+	; Increase the minimum geometrically without extrapolating an early
+	; expansion ratio over the entire file.
+	mov	ecx,[tokenization_buffer_length]
+	sub	rcx,rax
 	add	rcx,22
+	call	growth_capacity
 	mov	rax,[tokenization_buffer]
 	call	realloc
 	sub	rdi,[tokenization_buffer]
@@ -161,7 +200,11 @@ tokenize_source:
 	mov	r10d,[source_text_length]
 	sub	rax,r10
 	mov	[buffer_end_offset],rax
+	mov	r11,[source_text]
+	lea	r11,[r11+r10-1]
     tokenization_buffer_reserve_ok:
+	cmp	rsi,r11
+	jae	end_of_text
 	movzx	eax,byte [rsi]
 	inc	rsi
 	movzx	r8d,byte [rbp+rax]
@@ -180,6 +223,8 @@ tokenize_source:
 	add	rdi,5
 	xor	ecx,ecx
     copy_string:
+	cmp	rsi,r11
+	jae	broken_string
 	mov	al,[rsi]
 	cmp	al,0Dh
 	je	broken_string
@@ -192,6 +237,8 @@ tokenize_source:
 	inc	rsi
 	cmp	al,dl
 	jne	copy_string_character
+	cmp	rsi,r11
+	jae	finish_string_token
 	cmp	byte [rsi],al
 	jne	finish_string_token
 	inc	rsi
@@ -203,11 +250,61 @@ tokenize_source:
 
 	; Long literal. A token starts with room for all remaining source
 	; bytes plus overhead. Only doubled delimiters can shorten the copy.
-	; Limit each load to the actual input, including its NUL terminator.
-	mov	r9d,[source_text_length]
-	add	r9,[source_text]
-	sub	r9,16
+	; Bound the entire load, including on the last page of a view.
+	lea	r9,[r11-16]
 	movzx	eax,dl
+	cmp	[vector_bytes],32
+	jb	start_literal_xmm
+	je	start_literal_ymm
+	sub	r9,48
+	cmp	rsi,r9
+	ja	short_literal_zmm
+	vpbroadcastb zmm2,eax
+	mov	eax,1Fh
+	vpbroadcastb zmm3,eax
+    copy_literal_zmm:
+	vmovdqu8 zmm0,[rsi]
+	vpcmpub	k1,zmm0,zmm3,2
+	vpcmpeqb k2,zmm0,zmm2
+	kortestq k1,k2
+	jnz	end_literal_vector
+	vmovdqu8 [rdi+rcx],zmm0
+	add	rsi,64
+	add	rcx,64
+	cmp	rsi,r9
+	jbe	copy_literal_zmm
+	jmp	end_literal_vector
+    short_literal_zmm:
+	add	r9,48
+    start_literal_ymm:
+	sub	r9,16
+	cmp	rsi,r9
+	ja	short_literal_ymm
+	vmovd	xmm2,eax
+	vpbroadcastb ymm2,xmm2
+	mov	eax,1Fh
+	vmovd	xmm3,eax
+	vpbroadcastb ymm3,xmm3
+    copy_literal_ymm:
+	vmovdqu	ymm0,[rsi]
+	vpminub	ymm1,ymm0,ymm3
+	vpcmpeqb ymm1,ymm1,ymm0
+	vpcmpeqb ymm4,ymm0,ymm2
+	vptest	ymm1,ymm1
+	jnz	end_literal_vector
+	vptest	ymm4,ymm4
+	jnz	end_literal_vector
+	vmovdqu	[rdi+rcx],ymm0
+	add	rsi,32
+	add	rcx,32
+	cmp	rsi,r9
+	jbe	copy_literal_ymm
+    end_literal_vector:
+	vzeroupper
+	jmp	copy_string
+    short_literal_ymm:
+	add	r9,16
+    start_literal_xmm:
 	imul	eax,01010101h
 	movd	xmm2,eax
 	pshufd	xmm2,xmm2,0
@@ -256,6 +353,8 @@ tokenize_source:
 	xor	edx,r8d
 	imul	ecx,FNV_PRIME
 	imul	edx,FNV_PRIME
+	cmp	rsi,r11
+	jae	name_at_eof
 	movzx	eax,byte [rsi]
 	inc	rsi
 	movzx	r8d,byte [rbp+rax]
@@ -273,6 +372,13 @@ tokenize_source:
 	add	rdi,16
 	cmp	r8d,20h
 	jne	character_token
+	jmp	control_character
+    name_at_eof:
+	xor	eax,eax
+	mov	r8d,20h
+	jmp	finish_name_token
+    end_of_text:
+	xor	eax,eax
     control_character:
 	cmp	al,20h
 	je	whitespace
@@ -298,11 +404,15 @@ tokenize_source:
 	mov	[tokenization_buffer_length],ecx
 	retn
     cr:
+	cmp	rsi,r11
+	jae	tokenize
 	cmp	byte [rsi],0Ah
 	jne	tokenize
 	inc	rsi
 	jmp	tokenize
     lf:
+	cmp	rsi,r11
+	jae	tokenize
 	cmp	byte [rsi],0Dh
 	jne	tokenize
 	inc	rsi

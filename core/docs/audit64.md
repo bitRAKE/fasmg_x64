@@ -1,18 +1,18 @@
 # AMD64 core audit
 
 Both Windows AMD64 builds are self-contained in this repository.
-The 64-bit core at `acabad5` and the Win32x64 projection imported in
-`699b214` share the upstream g.l8vn baseline at `e888130`. The native
-source tree assumes single-threaded
-execution on a modern x64 machine with ample memory. The original
+The native core shares the upstream g.l8vn baseline at `e888130`
+with the Win32x64 projection imported in `699b214`. The native
+source tree assumes single-threaded execution on a modern x64 machine with ample memory. The original
 `core/source` is the compact implementation.
 
 The 64-bit core includes the workspace fix (`d3280c0`), the wide
 integer fix (`ba977f8`), full-width growth checks, ordinary loads and
 stores at every former memory exchange and a new symbol-tree layout.
 See [the implementation](#throughput-changes) and [the comparison
-with Win32x64](#win32x64-and-memory-layout). Future work includes
-forcing workspace moves under test and reviewing large tokenizer reserves.
+with Win32x64](#win32x64-and-memory-layout). The current build also
+uses [stable workspaces](#stable-workspaces-and-cache-lines), bounded
+file views and CPU dispatch for two variable-length operations.
 
 ## Source layout and synchronization
 
@@ -66,8 +66,8 @@ The middle command normally returns 1 because the files differ.
 workspace in RSI and the address length in ECX from
 `get_current_address_value`. In [directives.inc](../source64/directives.inc),
 `define_data_label` reserves another 16 bytes for the data-unit size and
-terminator. A growing `reserve_workspace` adjusts RDI to the new end of used
-data and leaves RSI untouched. Subtracting the old RSI from the new RDI
+terminator. The old `reserve_workspace` adjusted RDI to the new end of used
+data and left RSI untouched. Subtracting the old RSI from the new RDI
 then gave an invalid length and the value copy read from the old block.
 
 This valid source reproduced an access violation on the pre-fix build.
@@ -119,7 +119,7 @@ A zero-byte payload still contributes zero bytes.
 
 The shared `growth_capacity` routine checks the full minimum before
 adding 50% headroom. Only the headroom can be clipped. The Windows
-allocator rounds the result up to 16 bytes. Workspace, stack, value
+heap rounds the result up to 16 bytes. Workspace, stack, value
 expansion and initialized output growth use this calculation. A 3 GiB
 minimum now produces `0xfffffff0` instead of wrapping to zero.
 `test_capacity_limits` runs the actual routines in a probe. It checks
@@ -128,12 +128,77 @@ directive payload and the numeric conversion above. Each oversized
 request must produce exit 3 and the memory diagnostic. These tests do
 not allocate a multi-gigabyte block.
 
-### Open — large allocations and moving buffers
+### Stable workspaces and cache lines
 
-| Priority | Routine and observation | Proposed change and verification |
-| --- | --- | --- |
-| High | The core has 134 direct calls to `reserve_workspace` in [assembler.inc](../source64/assembler.inc) and its callers. A saved pointer can survive in another register, on the stack or in a global when a block moves. | Add a test allocator that always moves on growth, copies the valid bytes and retires the old allocation. Stress nested MATCH, CALM literal conversion, error snapshots and labels. Use offsets or reload bases across calls. |
-| Medium | [reader.inc](../source64/reader.inc) `tokenize_source` initially asks for twice the source length including NUL plus 22. Even a mostly literal source near 2 GiB can exceed the buffer ceiling before tokenization. | Separate the initial estimate from the necessary reserve. Measure expansion on identifier-heavy and literal-heavy files before changing the growth rule. |
+The ten workspaces and the OutputArea array use `allocate_span`,
+`extend_span` and `release_span` in [system.inc](../source64/windows/system.inc).
+Each span reserves 4 GiB plus a page. Windows commits 4 KiB of usable
+space initially, with another page where needed for the base offset.
+For all eleven spans this is 44 GiB plus 44 KiB reserved and 84 KiB
+committed. Physical pages are populated on demand. A workspace retains
+the 50% growth policy, then rounds to a 64 KiB boundary. Output appends
+commit the next 64 KiB directly. Both clip usable capacity to `0xfffffff0`.
+Releasing a span recovers the page-aligned reservation base.
+
+The existing capacity checks decide when to commit. Failure still takes
+the normal exit 3 path. Windows handles demand-zero faults. There is no
+process-wide access violation handler. This keeps erroneous pointers
+distinguishable from legitimate growth and follows Microsoft's caution
+against allocation inside a [vectored exception handler](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nc-winnt-pvectored_exception_handler).
+See also [reserving and committing pages](https://learn.microsoft.com/en-us/windows/win32/memory/reserving-and-committing-memory).
+
+A growing workspace can now leave every interior pointer intact at the
+134 direct call sites. CF still reports expansion. The capacity test
+checks RDI, the base, a stored byte, fresh zeroes and an overflow after
+growth. [output.inc](../source64/output.inc) uses the same storage for
+16-byte OutputArea entries. It drops the grow-copy, two cursor repairs
+and manual tail clear. Cached offsets and the running uninitialized
+length now use qword arithmetic. A forward-reference test emits 9,000
+areas and compares their contents after a second pass.
+
+All span bases are 64-byte aligned. They advance by five cache lines
+modulo one 4 KiB page. This spreads simultaneously hot prefixes across
+different page offsets. Equal page offsets cost time in a three-round
+spot check on the 7945HX. PSDK edit_view went from 2.141 to 2.023 s
+and fsprite Vulkan from 2.588 to 2.106 s with the stagger. These are
+observed prototype timings. No hardware counters were collected to
+separate cache conflicts from other address-dependent effects.
+
+| Access pattern | Layout decision on a 64-byte line |
+| --- | --- |
+| Hash chains in [map.inc](../source64/map.inc) | Both 4 KiB block paths align the first MapEntry to 32. Each 32-byte entry fits one line. The block link and alignment leave 127 usable nodes at either heap parity. |
+| OutputArea indexing and traversal | Aligned base and 16-byte stride give four entries per line. Keep sequential access dense. |
+| Symbol lookups | The initial foliage and leaf share an allocation. Additional leaves and definitions are separate. Aligning independent allocations also changes how many fit in a block. See the selective trials below. |
+| Source snapshots, expression terms and CALM | Preserve the packed 48-, 20- and 12-byte strides. Bulk copies and linear walks consume adjacent data. Rounding every record up would also require changing embedded offsets and readers. |
+| FloatData | A few 24-byte scratch records are repeatedly reused. Precision, operand aliasing and carry order dominate the arithmetic. No padding change. |
+
+The non-straddling guarantee requires **both** a stride dividing 64
+and a base aligned to that stride. It applies to MapEntry and OutputArea.
+It does not extend to the mixed-size symbol pool.
+
+### Source mapping and token capacity
+
+`-m` tries CreateFileMappingW and MapViewOfFile on sources of at least
+64 KiB. A setup failure falls back to ReadFile. The original file handle
+remains open without write sharing during tokenization. Only the resulting
+tokens survive in the source cache. Binary `file` reads keep their separate
+range cache. The switch is optional because a [file view](https://learn.microsoft.com/en-us/windows/win32/memory/reading-and-writing-from-a-file-view)
+can raise EXCEPTION_IN_PAGE_ERROR on subsequent I/O failure. The host
+has no structured exception recovery for that condition.
+
+R11 holds the exclusive end of input, rebuilt after a token reallocation.
+The logical NUL needs no readable byte there. Name hashing, CR/LF pairs,
+doubled quotes, broken literals and every vector load check that boundary.
+`test_mapped_sources` uses exact 64 KiB files, a probe that rejects mapping
+setup failure, embedded control bytes and a mapped self-build.
+
+Initial token capacity includes the remaining input with a logical NUL,
+22 bytes for token overhead and at most 8 MiB of speculative headroom.
+The old 2× estimate rejected a 2 GiB source before inspecting it. Growth
+now adds 50% to the required live prefix plus unread bytes and overhead.
+A dense name stream can still exhaust the single-buffer limit. Profile
+the reallocation cost for mixed dense and literal inputs before changing
+the 8 MiB cap.
 
 The Windows allocator accepts at most `0xfffffff0` bytes per request,
 rounds up to 16 and returns the capacity in ECX. Smaller allocations can also fail. Individual value
@@ -149,7 +214,7 @@ measures simultaneously live data separately from sparse file offsets.
   packed streams. RBP must point at `characters` before `assembly_init`.
   [reader.inc](../source64/reader.inc) zero-extends both the source byte
   and its table translation for the two FNV hashes. R8 through R11 and
-  XMM0 through XMM5 are volatile scratch. The host reserves R12 through R15.
+  vector registers 0–5 and K1–K2 are volatile scratch. The host reserves R12 through R15.
 * [selfhost.inc](../source64/windows/selfhost.inc) saves RSP in R15, aligns
   the stack and uses `invoke` from the bundled `proc64.inc` for Win64
   arguments and home space. Stack saves occupy eight bytes. For example,
@@ -263,18 +328,54 @@ parallel host would need isolated assembly state per worker.
   the flag-preserving trampoline for longer distances. The changes
   use the AMD64 baseline instruction set.
 
-### Long quoted strings
+### CPU dispatch and long quoted strings
 
-In `acabad5`, [reader.inc](../source64/reader.inc) processes the first
-16 literal bytes with the existing scalar code. It then tests 16 bytes
-at a time for the active quote or a byte below space. Only simple runs
-are copied with MOVDQU. A possible delimiter, escape or control byte
-returns the entire chunk to scalar handling. The last possible vector
-load ends at the NUL terminator. No padding is needed on source text.
-The tokenizer reserve already covers the remaining input and the token
-header. Doubled quotes can only shorten the destination. Tests cover
-both quote styles, all offsets through 96 bytes, embedded high bytes,
-doubled quotes and unterminated strings with six different endings.
+The host selects a width once. CPUID leaf 1 must advertise AVX and
+OSXSAVE before XGETBV. XCR0 bits 1 and 2 and leaf 7 AVX2 permit 32
+bytes. XCR0 mask `0xe6` and AVX512F plus AVX512BW permit 64 bytes.
+See the [Intel architecture manual](https://cdrdv2-public.intel.com/843827/253665-sdm-vol-1-dec-24.pdf#page=386).
+The 16-byte fallback uses SSE2 for strings and ordinary integer loads
+for the rounding reduction. AVX alone lacks the required 256-bit integer
+operations. The wide loops issue VZEROUPPER before returning to legacy
+code. Build with `-i "VECTOR_LIMIT=256"` to cap width. This never forces
+unsupported instructions.
+
+* [reader.inc](../source64/reader.inc) starts with 16 scalar literal
+  bytes, then copies simple runs with 16-, 32- or 64-byte loads and
+  stores. A quote or byte below space sends the chunk back to scalar
+  handling. Tests cover both quotes, escapes, high bytes, control bytes,
+  page ends and six ways to terminate a broken string.
+* [floats.inc](../source64/floats.inc) keeps the four-dword mantissa
+  and four rounding bytes. In `number_to_float`, the remaining integer
+  bytes contribute one sticky bit. AVX-512 tests sixteen dwords with
+  VPTESTMD and KORTESTW. AVX2 uses VPTEST. Qword and byte tails never
+  read beyond the input. The first nonzero block suffices. The dispatch
+  probe checks exact ties and a low set bit at every length from 1 to
+  140 discarded bytes, directly in the internal result at each supported
+  width. A 512-bit mantissa would change the rounding contract.
+* Single-value add, normalize, multiply and divide have carry or remainder
+  dependencies. Preserve the existing order. BMI2 MULX and ADX dual
+  carry chains are candidates for a separately measured multiply kernel.
+  For expression and CALM dispatch, profile indirect branches before
+  widening operands. Symbol lookup follows dependent pointers. FNV
+  multiplication depends on the prior byte. Neither presents an independent
+  vector of records. Keep source snapshot copies at three SSE2 operations
+  until a 32+16-byte alternative wins on nested macro workloads.
+
+**Width comparison.** In an isolated Windows host probe, each process
+called `number_to_float` 262,144 times on the same 4,116-byte unsigned
+integer. It had a normalized high bit, a rounding dword of `0x80000000`
+and a single set bit at the bottom of the remaining 4,096 bytes. The
+probe required a final low mantissa dword of one. With six runs in all
+orders, median process time was 48.1 ms for the baseline qword scan,
+20.1 ms for AVX2 and 20.0 ms for AVX-512. This is a cache-hot full scan.
+Ordinary short values bypass it.
+
+A separate eight-round comparison on the 256 MiB literal source gave
+0.296, 0.295 and 0.296 s with the 128-, 256- and 512-bit caps respectively,
+versus 0.307 s for `6000ded`. Each capped executable also reproduced the
+uncapped binary. Neither measurement establishes a meaningful AVX-512
+advantage over AVX2 on this machine.
 
 ### Symbol lookup and traversal
 
@@ -424,6 +525,40 @@ and `states` in `make.cmd`. HTML wrapping is outside the comparison.
 
 ### Win32x64 and memory layout
 
+Four serial rounds rotated the two AMD64 hosts and the native executable
+from `6000ded` on Windows 11, Ryzen 9 7945HX. All 60 runs matched. Times
+are median wall seconds including process startup and I/O. The normal
+native build used the detected 512-bit path and buffered source reads.
+
+| Workload | Win32x64 | Native `6000ded` | Native with staggered workspaces and dispatch |
+| --- | ---: | ---: | ---: |
+| PSDK edit_view | 1.873 | 2.070 | 2.041 |
+| vk.fasmg everything | 0.370 | 0.411 | 0.408 |
+| vk.gui studio | 2.094 | 2.264 | 2.229 |
+| vk.game editor | 2.131 | 2.230 | 2.192 |
+| fsprite Vulkan | 2.140 | 2.156 | 2.168 |
+| Sum of unrounded medians | 8.608 | 9.131 | 9.038 |
+
+The sum fell 1.0% versus the previous native build and remained 5.0%
+above Win32x64. The fsprite median rose 0.6% versus `6000ded`. These
+small differences need replication on other machines. The larger
+workspace offset effect was isolated separately above.
+
+**Selective symbol alignment.** A separate four-round trial changed one
+allocation class at a time in `6000ded`. Each variant rounded the bump
+pointer to a 64-byte boundary on allocation and charged the gap to
+the same block. Across the five workloads the baseline totaled 9.072 s.
+Aligning 48-byte ValueDefinition allocations took 9.158 s, aligning
+104-byte foliage/first-leaf pairs took 9.127 s and aligning standalone
+56-byte leaves took 9.162 s. The pair spans two lines, placing the
+first 16 leaf bytes with the foliage. These results include the
+allocation branch and space lost to padding. None justified changing
+the default. A segregated pool with fixed 64-byte slots could avoid
+that allocation branch and merits a separate test if these lookups
+dominate a profile.
+
+### Earlier symbol arena comparison
+
 On Windows 11 with a Ryzen 9 7945HX, four serial rounds rotated Win32x64,
 the default native host and two 64 MiB initial symbol arenas. The table
 gives median wall seconds, including process startup, allocation, input,
@@ -460,15 +595,15 @@ ValueDefinition to 64, 320, 64, 64 and 64 bytes. It kept the original
 allocation pointer for release. The five medians totaled 9.434 s with
 padding, 8.988 s with the existing eight-byte alignment and 8.510 s
 on Win32x64. Padding cost 5.0% and slowed every workload. The production
-layout keeps the eight-byte alignment. Selective alignment of a hot
-field would be a separate experiment.
+layout keeps the eight-byte alignment. The selective trials above
+test the smaller records separately.
 
 **Arena ownership.** [The Windows projection](../source64/windows/system.inc)
 allocates one zero-filled, nonmoving region for the symbol tree if
 requested. Subsequent overflow uses the existing 64 KiB blocks. The
 region is separate from the HeapFree list and is released by VirtualFree.
 The setting does not change the allocator for output, source text or
-relocatable workspaces. `-a` uses ordinary committed pages, and `-l`
+stable workspaces. `-a` uses ordinary committed pages, and `-l`
 requires a multiple of GetLargePageMinimum (2 MiB here). Both sizes
 are in MiB.
 
@@ -494,15 +629,26 @@ A single buffer still has a dword length. The successful 33-area run
 peaked at 4,230 MiB working set and 6,350 MiB commit, including unused
 growth capacity. It returned the 99 expected marker bytes.
 
+The `--over-4g` option also maps a sparse 2 GiB source with a logical
+EOF after `db 42`. It produced one byte with 5 MiB peak working set
+and 2,066 MiB peak commit. This exercises the initial size calculation
+and address range. Only the prefix is parsed.
+
 The optional `--large-source` run generates 65,536 literal lines of
-4,096 bytes each. The source includes a small wrapper which samples
-the first and last expanded byte of each MiB of input. The four
-rounds alternate host order, exclude source generation, and include
-file reading and process teardown. Win32x64 took a median 0.439 s
-and native AMD64 took 0.391 s, with peak working sets near 773 and
-742 MiB respectively. The new literal path benefits this workload.
-The sample contains very little symbol processing and does not
-predict the throughput of a large macro library.
+4,096 bytes each and samples the first and last expanded byte of each
+MiB. Six serial rounds use every host order. Times exclude source
+generation and include reading, assembly and teardown.
+
+| Host | Median seconds | Peak working set MiB | Peak commit MiB |
+| --- | ---: | ---: | ---: |
+| Win32x64 | 0.334 | 773 | 1,028 |
+| Native buffered | 0.303 | 742 | 860 |
+| Native `-m` | 0.319 | 742 | 861 |
+
+Buffered native took about 9% less time than Win32x64 on this input.
+The view avoids a heap copy, but the later output expansion still
+determines the peak. Mapping remains optional. This sample has very
+little symbol processing.
 
 ### Earlier measurements at `3ede5ed`
 
@@ -563,15 +709,15 @@ py -3 tests\hang_suite.py 'C:\git\!bitRAKE\odd_tests\hang-suite'
 The two AMD64 executables have distinct image requirements. `build.ps1`
 checks each before accepting a self-build. A temporary copy of the
 tracked files alone reproduced both executables from Win32. Each AMD64
-host also rebuilt the other, with identical results. The native file has 71,811
+host also rebuilt the other, with identical results. The native file has 72,775
 bytes in its code section and the Win32x64 file has 67,122.
 
 | Image | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `fasmg.exe` | 82,944 | `8B610493CC1F047F7C1F12F6323EEB0225001DEECBF5E45BFE6642985F7B5318` |
+| `fasmg.exe` | 84,480 | `46FA2BD32EFD27D684F56D0932953B435E8FCD30F3318903420465AAB6B1845F` |
 | `fasmg-win32x64.exe` | 73,728 | `F7EA44E8CC3462E184E0397AE1602A87FC7FA08C899B19E192131B4D8A3733E4` |
 
-* [win64.py](../../tests/win64.py) passed 22 native groups and 17
+* [win64.py](../../tests/win64.py) passed 25 native groups and 17
   Win32x64 groups. Both hosts assembled five host sources, the bundled
   examples, arithmetic and collision tests. The native run included
   `FASMG_TEST_LARGE_PAGES=1`, exercising the transition from a small

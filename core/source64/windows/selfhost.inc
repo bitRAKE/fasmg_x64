@@ -1,4 +1,6 @@
 include '../../examples/x86/include/x64.inc'
+include '../../examples/x86/include/ext/xsave.inc'
+include '../../examples/x86/include/ext/avx512bw.inc'
 
 macro struct? name
 	macro ends?!
