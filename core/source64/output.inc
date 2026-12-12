@@ -184,18 +184,7 @@ initialize_output:
 	mov	rax,[rdx+ValueDefinition.value]
 	sub	rdi,rax
 	push	rdx
-	push	rcx
-	bsr	edx,ecx
-	xchg	rcx,rdx
-	dec	cl
-	shr	edx,cl
-	inc	rdx
-	shl	edx,cl
-	pop	rcx
-	cmp	rdx,rcx
-	jbe	output_out_of_memory
-	xchg	rcx,rdx
-	call	realloc
+	call	grow_stack
 	pop	rdx
 	mov	rbx,rax
 	add	rdi,rax

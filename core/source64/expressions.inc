@@ -324,8 +324,7 @@ convert_number_back:
 	mov	rdi,[value_workspace.memory_start]
 	add	rdi,[value_position]
 	mov	ecx,[rdx]
-	add	rcx,2
-	shl	ecx,2
+	lea	rcx,[rcx*4+8]		; do not wrap the reserve at 1 GiB
 	mov	rsi,rdx
 	lea	rdx,[value_workspace]
 	call	reserve_workspace

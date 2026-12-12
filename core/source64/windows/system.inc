@@ -43,6 +43,8 @@ get_timestamp:
 
 ; Sizes of individual buffers are dwords. Pointers and the aggregate
 ; size of the process heap have no such restriction.
+MAX_BLOCK_SIZE = 0FFFFFFF0h
+
 malloc:
 malloc_fixed:
 malloc_growable:
@@ -65,7 +67,7 @@ realloc:
 	jmp	allocated
     round_allocation:
 	; Check all 64 bits before rounding into a dword capacity.
-	mov	r12d,0FFFFFFF0h
+	mov	r12d,MAX_BLOCK_SIZE
 	cmp	rcx,r12
 	ja	out_of_memory
 	lea	r12,[rcx+15]

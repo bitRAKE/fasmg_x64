@@ -1191,27 +1191,17 @@ reserve_workspace:
 ;  rdi - top of used workspace area (possibly relocated when cf is set)
 ; preserves: rbx, rdx, rsi
 	mov	rax,[rdx+Workspace.memory_end]
-	sub	rax,rcx
-	jc	not_enough_workspace
-	cmp	rdi,rax
-	ja	not_enough_workspace
-	clc
-	retn
+	sub	rax,rdi
+	jc	out_of_memory
+	cmp	rax,rcx
+	jb	not_enough_workspace
+	retn				; CF clear, no relocation
     not_enough_workspace:
-	add	rcx,rdi
-	jc	allocation_overflow
-	sub	rcx,[rdx+Workspace.memory_start]
-	push	rcx
-	bsr	eax,ecx
-	xchg	rcx,rax
-	dec	cl
-	shr	eax,cl
-	inc	rax
-	shl	eax,cl
-	mov	rcx,rax
-	pop	rax
-	cmp	rcx,rax
-	jbe	allocation_overflow
+	mov	rax,rdi
+	sub	rax,[rdx+Workspace.memory_start]
+	add	rcx,rax
+	jc	out_of_memory
+	call	growth_capacity
 	cmp	rdi,[rdx+Workspace.memory_start]
 	je	reestablish_workspace
     expand_workspace:
@@ -1238,30 +1228,27 @@ reserve_workspace:
 	pop	rdx
 	xor	edi,edi
 	jmp	update_workspace
-    allocation_overflow:
-	jmp	out_of_memory
+
+; RCX = required bytes including the used prefix. Grow by 50% so
+; repeated appends have amortized constant cost. Only the extra space
+; may be clipped. The allocator applies the final 16-byte rounding.
+growth_capacity:
+	mov	r11d,MAX_BLOCK_SIZE
+	cmp	rcx,r11
+	ja	out_of_memory
+	mov	r10,rcx
+	shr	r10,1
+	add	rcx,r10
+	cmp	rcx,r11
+	cmova	rcx,r11
+	retn
 
 grow_stack:
-; in:
-;  rax = base address of memory block containing stack data
-;  ecx = required minimum size of memory block
-; out:
-;  rax = new base address of memory block containing stack data
-;  ecx = new size of memory block
-; preserves: rbx, rsi, rdi
-	push	rcx
-	bsr	edx,ecx
-	xchg	rcx,rdx
-	sub	cl,2
-	shr	edx,cl
-	inc	rdx
-	shl	edx,cl
-	mov	rcx,rdx
-	pop	rdx
-	cmp	rcx,rdx
-	jbe	allocation_overflow
-	call	realloc
-	retn
+; in: RAX = base, RCX = minimum capacity in bytes
+; out: RAX = possibly moved base, ECX = actual capacity
+; preserves: RBX, RSI, RDI
+	call	growth_capacity
+	jmp	realloc
 
 create_source_entry:
 ; out:
@@ -1284,7 +1271,7 @@ create_source_entry:
 	mov	rcx,rax
 	mov	rax,rbx
 	mov	rbx,rdx
-	call	realloc
+	call	grow_stack
 	mov	[source_context],rax
 	mov	[source_context_maximum_length],ecx
 	mov	rdx,rbx
@@ -1292,10 +1279,12 @@ create_source_entry:
     source_context_length_ok:
 	add	rbx,rdi
 	mov	rdi,rbx
-	mov	ecx,sizeof.SourceEntry shr 2
-	assert	sizeof.SourceEntry and 11b = 0
-	xor	eax,eax
-	rep	stosd
+	assert	sizeof.SourceEntry = 48
+	pxor	xmm0,xmm0
+	movdqu	[rdi],xmm0
+	movdqu	[rdi+16],xmm0
+	movdqu	[rdi+32],xmm0
+	add	rdi,sizeof.SourceEntry
 	cmp	[alm_statement],0
 	je	source_entry_created
 	mov	[rdi-sizeof.SourceEntry+SourceEntry.flags],SRCF_ALM_STATEMENT
@@ -1326,9 +1315,8 @@ clone_source_context:
 	cmp	rdi,[source_context]
 	sete	[source_context_affected]
 	mov	eax,[rsi+SourceContext.number_of_entries]
-	assert	sizeof.SourceContext and 11b = 0
-	mov	ecx,sizeof.SourceContext shr 2
-	rep	movsd
+	assert	sizeof.SourceContext = 4
+	movsd
 	test	rax,rax
 	jnz	clone_source_entry
 	retn
@@ -1342,9 +1330,15 @@ clone_source_context:
 	je	copy_source_entry
 	or	[rdx+ValueDefinition.flags],VAL_IN_USE
       copy_source_entry:
-	assert	sizeof.SourceEntry and 11b = 0
-	mov	ecx,sizeof.SourceEntry shr 2
-	rep	movsd
+	assert	sizeof.SourceEntry = 48
+	movdqu	xmm0,[rsi]
+	movdqu	xmm1,[rsi+16]
+	movdqu	xmm2,[rsi+32]
+	movdqu	[rdi],xmm0
+	movdqu	[rdi+16],xmm1
+	movdqu	[rdi+32],xmm2
+	add	rsi,sizeof.SourceEntry
+	add	rdi,sizeof.SourceEntry
 	dec	rax
 	jnz	clone_source_entry
 	retn

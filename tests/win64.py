@@ -91,6 +91,63 @@ class WindowsAMD64(unittest.TestCase):
         self.run_assembler(literal, 'float.bin', exe=probe)
         self.assertEqual((self.work / 'float.bin').read_bytes(), struct.pack('<d', -981400573000.0))
 
+    def test_capacity_limits(self):
+        # Run the real sizing routines in an instrumented host. Use -p to
+        # select each overflow path. No multi-gigabyte allocations needed.
+        hook = '  assemble:'
+        harness = """
+        mov ecx,4000
+        call growth_capacity
+        cmp rcx,6000
+        jne probe_failed
+        mov ecx,0C0000000h
+        call growth_capacity
+        mov eax,MAX_BLOCK_SIZE
+        cmp rcx,rax
+        jne probe_failed
+        mov ecx,[maximum_number_of_passes]
+        cmp ecx,1
+        je check_size
+        cmp ecx,2
+        je check_directive
+        lea rdx,[temporary_value]
+        mov dword [rdx],03FFFFFFEh
+        call convert_number_back
+        jmp probe_failed
+    check_directive:
+        mov rax,[directives_stack_base]
+        mov [directives_stack],rax
+        mov rax,[source_context]
+        mov [rax+SourceContext.number_of_entries],0
+        mov rcx,100000000h
+        mov dl,DBLOCK_CONTROL
+        call add_directive_block
+        jmp probe_failed
+    check_size:
+        mov ecx,MAX_BLOCK_SIZE+1
+        call growth_capacity
+    probe_failed:
+        winapi ExitProcess,4
+        """
+        text = SOURCE64.read_text()
+        self.assertEqual(text.count(hook), 1)
+        source = self.work / 'capacity.asm'
+        source.write_text(text.replace(hook, harness + hook))
+        (self.work / 'fasmg.manifest').write_bytes(SOURCE64.with_suffix('.manifest').read_bytes())
+        exe = self.work / 'capacity.exe'
+        self.run_assembler(source, exe, include=SOURCE64.parent)
+        for mode in (1, 2, 3):
+            result = self.run_assembler(f'-p{mode}', source, 'unused.bin', code=3, exe=exe)
+            self.assertIn(b'not enough memory', result.stderr)
+
+    def test_deep_source_context(self):
+        # Cross the original 4,000-byte source stack several times and
+        # exercise snapshot/restore while all of the parents are live.
+        src = self.work / 'nested.asm'
+        src.write_text('macro descend: n\n if n > 0\n  descend n-1\n end if\n db 42\nend macro\ndescend 350\n')
+        data, _ = self.compare(src, '-r500')
+        self.assertEqual(data, b'*' * 351)
+
     def test_unicode_paths(self):
         inc = self.work / '\u03b1 \u6e90'
         inc.mkdir()

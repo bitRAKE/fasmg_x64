@@ -82,26 +82,27 @@ CTRLF_SUSPENDED = 32
 add_directive_block:
 ; in:
 ;  dl = DBLOCK_#
-;  ecx = length of additional data
+;  rcx = length of additional data
 ; out: rdi - new DirectiveBlock
 ; note: area for additional data is placed below the DirectiveBlock structure
 ; preserves: rbx, rdx, rsi
-	dec	ecx
-	and	ecx,(-1) shl 2
-	add	ecx,1 shl 2
+	; Include the rounded payload and the entire source snapshot.
+	; Use the live stack offset, excluding unused capacity.
+	add	rcx,3
+	jc	out_of_memory
+	and	rcx,-4
 	push	rsi rcx
 	mov	rsi,[source_context]
 	mov	eax,[rsi+SourceContext.number_of_entries]
-	imul	eax,sizeof.SourceEntry
-	add	rax,sizeof.SourceContext
+	imul	rax,sizeof.SourceEntry
+	add	rax,sizeof.SourceContext + sizeof.DirectiveBlock
 	add	rcx,rax
-	add	rcx,sizeof.DirectiveBlock
-	mov	rdi,[directives_stack]
-	lea	rax,[rdi+rcx]
-	cmp	rax,[directives_stack_end]
-	jbe	directives_stack_ready
-	add	rcx,[directives_stack_end]
 	jc	out_of_memory
+	mov	rdi,[directives_stack]
+	add	rcx,rdi
+	jc	out_of_memory
+	cmp	rcx,[directives_stack_end]
+	jbe	directives_stack_ready
 	mov	rax,[directives_stack_base]
 	sub	rcx,rax
 	push	rdx

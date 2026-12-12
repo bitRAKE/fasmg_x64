@@ -1288,19 +1288,10 @@ expand_value:
 	jc	out_of_memory
 	cmp	eax,[rdx+ValueDefinition.block_length]
 	jbe	append_zero_bytes
-	push	rax
-	bsr	ecx,eax
-	dec	cl
-	shr	eax,cl
-	inc	rax
-	shl	eax,cl
 	mov	rcx,rax
-	pop	rax
-	cmp	rcx,rax
-	jbe	out_of_memory
 	mov	rax,[rdx+ValueDefinition.value]
 	push	rdx
-	call	realloc
+	call	grow_stack
 	pop	rdx
 	mov	[rdx+ValueDefinition.value],rax
 	mov	[rdx+ValueDefinition.block_length],ecx
