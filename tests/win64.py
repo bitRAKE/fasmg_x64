@@ -125,6 +125,28 @@ class WindowsAMD64(unittest.TestCase):
         data, _ = self.compare(src)
         self.assertEqual(data, b''.join(struct.pack('<d', float(n)) for n in values))
 
+    def test_mantissa_products(self):
+        # Check the low bits of the internal 128-bit result before it is
+        # reduced to a standard floating-point format. Include both orders
+        # because the reference accumulates partial products in order.
+        rng = random.Random(314159)
+        cases = ['dqq trunc (3335.456e51)']
+        for i in range(512):
+            a = (rng.getrandbits(127) | (1 << 127) | 1)
+            b = (rng.getrandbits(127) | (1 << 127) | 1)
+            if i < 128:
+                a = (a >> i) << i
+                shift = 127 - i
+                b = (b >> shift) << shift
+            for x, y in ((a, b), (b, a)):
+                cases.append(f'dqq trunc (({x} + 0.0) * ({y} + 0.0))')
+        for exponent in range(-120, 121):
+            cases.append(f'ddq (1.234567890123456789e{exponent}) * (-8.7654321e{-exponent})')
+        source = self.work / 'mantissa.asm'
+        source.write_text('\n'.join(cases))
+        data, _ = self.compare(source)
+        self.assertEqual(len(data), 1025 * 32 + 241 * 16)
+
     def test_arithmetic(self):
         rng = random.Random(17)
         rand = rng.randrange

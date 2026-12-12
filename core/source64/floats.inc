@@ -545,79 +545,65 @@ multiply_floats:
 	inc	eax
 	jo	exponent_overflow
 	mov	[rdi+FloatData.exponent],eax
-	push	rdi
-	lea	rdi,[accumulator]
-	xor	eax,eax
-	mov	ecx,3
-	rep	stosd
-	mov	[mantissa_tail],eax
-	mov	ecx,MANTISSA_SEGMENTS-1
-	mov	edi,ecx
-    multiply_low_segments:
-	or	[mantissa_tail],eax
-	mov	eax,[rbx+FloatData.mantissa+rcx*4]
-	mul	[rsi+FloatData.mantissa+rdi*4]
-	add	[accumulator],eax
-	adc	[accumulator+4],edx
-	adc	[accumulator+8],0
-	dec	ecx
-	inc	edi
-	cmp	edi,MANTISSA_SEGMENTS
-	jb	multiply_low_segments
-	dec	edi
-	xchg	ecx,edi
-	xor	r11d,r11d
-	mov	eax,[accumulator+8]
-	mov	[accumulator+8],r11d
-	mov	r11d,[accumulator+4]
-	mov	[accumulator+4],eax
-	mov	eax,r11d
-	mov	r11d,[accumulator]
-	mov	[accumulator],eax
-	mov	eax,r11d
-	cmp	edi,0
-	jge	multiply_low_segments
-	mov	r11d,[mantissa_tail]
-	mov	[mantissa_tail],eax
-	mov	eax,r11d
-	test	eax,eax
+	; Multiply the two 128-bit significands as pairs of 64-bit limbs.
+	; The source dwords are most significant first. Load both factors
+	; before storing anything because the result can alias either one.
+	assert	MANTISSA_SEGMENTS = 4
+	mov	r8,qword [rbx+FloatData.mantissa+8]
+	mov	r9,qword [rbx+FloatData.mantissa]
+	mov	r10,qword [rsi+FloatData.mantissa+8]
+	mov	r11,qword [rsi+FloatData.mantissa]
+	rol	r8,32
+	rol	r9,32
+	rol	r10,32
+	rol	r11,32
+
+	; The original dword loop folds the first three partial products
+	; of the fourth diagonal into the sticky bit as well. Preserve
+	; this even for exact halfway products (e.g. 3335.456e51).
+	mov	eax,[rbx+FloatData.mantissa+12]
+	imul	eax,[rsi+FloatData.mantissa]
+	mov	ecx,[rbx+FloatData.mantissa+8]
+	imul	ecx,[rsi+FloatData.mantissa+4]
+	mov	edx,[rbx+FloatData.mantissa+4]
+	imul	edx,[rsi+FloatData.mantissa+8]
+	or	eax,ecx
+	or	eax,edx
+	mov	ebx,eax
+
+	mov	rax,r8
+	mul	r10
+	or	rbx,rax
+	mov	rcx,rdx
+	mov	rax,r9
+	mul	r10
+	add	rcx,rax
+	adc	rdx,0
+	mov	rsi,rdx
+	mov	rax,r8
+	mul	r11
+	xor	r8d,r8d
+	add	rcx,rax
+	adc	rsi,rdx
+	adc	r8d,0
+	mov	rax,r9
+	mul	r11
+	add	rax,rsi
+	adc	rdx,r8
+
+	; RDX:RAX:RCX holds the upper 192 bits. Keep bits 127..96
+	; for normalization and fold all lower bits into the sticky bit.
+	rol	rdx,32
+	rol	rax,32
+	mov	qword [rdi+FloatData.mantissa],rdx
+	mov	qword [rdi+FloatData.mantissa+8],rax
+	mov	eax,ecx
+	or	rax,rbx
 	setnz	al
-	and	eax,1
-	or	[mantissa_tail],eax
-	dec	ecx
-	inc	edi
-    multiply_high_segments:
-	mov	eax,[rbx+FloatData.mantissa+rcx*4]
-	mul	[rsi+FloatData.mantissa+rdi*4]
-	add	[accumulator],eax
-	adc	[accumulator+4],edx
-	adc	[accumulator+8],0
-	dec	ecx
-	inc	edi
-	cmp	ecx,0
-	jge	multiply_high_segments
-	inc	ecx
-	xchg	ecx,edi
-	xor	r11d,r11d
-	mov	eax,[accumulator+8]
-	mov	[accumulator+8],r11d
-	mov	r11d,[accumulator+4]
-	mov	[accumulator+4],eax
-	mov	eax,r11d
-	mov	r11d,[accumulator]
-	mov	[accumulator],eax
-	mov	eax,r11d
-	mov	rdx,[rsp]
-	mov	[rdx+FloatData.mantissa+rcx*4],eax
-	sub	ecx,2
-	ja	multiply_high_segments
-	mov	eax,[rbx+FloatData.mantissa]
-	mul	[rsi+FloatData.mantissa]
-	add	eax,[accumulator]
-	adc	edx,[accumulator+4]
-	pop	rdi
-	mov	[rdi+FloatData.mantissa+4],eax
-	mov	[rdi+FloatData.mantissa],edx
+	movzx	eax,al
+	shr	rcx,32
+	or	ecx,eax
+	mov	[mantissa_tail],ecx
 	mov	rsi,rdi
 	call	normalize_float
 	jmp	round_float

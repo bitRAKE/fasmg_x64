@@ -6,7 +6,6 @@ maximum_depth_of_stack dd ?
 variables:
 
     temporary_value dd 4 dup ?
-    accumulator dd 3 dup ?
 
     source_file dq ?
 
