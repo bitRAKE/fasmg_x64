@@ -68,7 +68,7 @@ number_to_float:
 	xor	dl,dl
 	lea	rbx,[rsi-4]
     unsigned_tail_contraction:
-	dec	ebx
+	dec	rbx
 	or	dl,[rbx]
 	loop	unsigned_tail_contraction
 	setnz	dl
