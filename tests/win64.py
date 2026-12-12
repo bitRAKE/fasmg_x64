@@ -115,6 +115,16 @@ class WindowsAMD64(unittest.TestCase):
                 if src.name == 'basecode.asm':
                     (self.work / 'BASECODE.BIN').write_bytes(data)
 
+    def test_wide_integer_to_float(self):
+        # The first 16 bytes of precision and a 4-byte rounding tail
+        # leave a variable number of low bytes to scan, starting at 21.
+        values = [sign * ((1 << bit) + 1) for bit in (128, 144, 152, 160, 161, 512, 1000)
+                  for sign in (1, -1)]
+        src = self.work / 'wide.asm'
+        src.write_text('\n'.join(f'dq ({value}) + 0.0' for value in values))
+        data, _ = self.compare(src)
+        self.assertEqual(data, b''.join(struct.pack('<d', float(n)) for n in values))
+
     def test_arithmetic(self):
         rng = random.Random(17)
         rand = rng.randrange
