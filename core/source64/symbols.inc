@@ -3,6 +3,7 @@ struct SymbolTree_Root
 	flags db ?			; NAMESPACE_#
 	parameters db ?		; SPECPARM_#
 	reserved db ?
+	padding dd ?
 	parent_branch dq ?		; pointer to namespace SymbolTree_Foliage
 	current_label dq ?		; pointer to selected SymbolTree_Foliage
 	chain dq ?			; pointer to another SymbolTree_Root
@@ -21,6 +22,7 @@ struct SymbolTree_Foliage
 	name_kind db ?			; NAME_#
 	flags db ?			; FOLIAGE_#
 	reserved dw ?
+	padding dd ?
 	name_length dq ?		; NAME_ABSTRACT stores a namespace or counter here
 	name_data dq ?
 	root dq ?			; pointer to SymbolTree_Root
@@ -34,9 +36,9 @@ struct SymbolTree_Leaf
 	flags db ?			; SYM_#
 	extra_flags db ?		; SYMX_#
 	reserved db ?
+	last_use_pass dd ?
 	definition dq ?		; pointer to ValueDefinition
 	retired_definition dq ?
-	last_use_pass dd ?
 	next dq ?			; pointer to another SymbolTree_Leaf within SymbolTree_Foliage
 	branch dq ?			; pointer to SymbolTree_Foliage
 	fallback_neighbour dq ?	; pointer to another SymbolTree_Leaf
@@ -53,9 +55,17 @@ struct ValueDefinition
 	value_length dd ?
 	block_length dd ?
 	reference_count dd ?		; number of distinct references to current value
+	padding dd ?
 	previous dq ?			; pointer to another ValueDefinition
 	interlink dq ?
 ends
+
+; The arena starts after a qword link. All element sizes must keep
+; the next allocation and pointer fields naturally aligned.
+assert sizeof.SymbolTree_Root mod 8 = 0
+assert sizeof.SymbolTree_Foliage mod 8 = 0
+assert sizeof.SymbolTree_Leaf mod 8 = 0
+assert sizeof.ValueDefinition mod 8 = 0
 
 TREE_HEIGHT = 4
 TREE_NODE_BITS = 5
@@ -284,25 +294,18 @@ scan_namespace:
 	test	[rbx+SymbolTree_Root.attributes],SYMTREE_LOCAL
 	jnz	scan_local_namespace
 	add	rbx,sizeof.SymbolTree_Root
-    if TREE_HEIGHT > 1
-	mov	edi,TREE_HEIGHT
-    follow_tree:
-	mov	rax,rdx
+	; Unroll the dependent loads. On a miss EDI gives the number
+	; of levels remaining and RBX + RAX*8 is the empty slot.
+    repeat TREE_HEIGHT
+	mov	eax,edx
 	and	eax,(1 shl TREE_NODE_BITS)-1
 	shr	edx,TREE_NODE_BITS
-	lea	rbx,[rbx+rax*8]
-    else
-	and	edx,(1 shl TREE_NODE_BITS)-1
-	lea	rbx,[rbx+rdx*8]
-    end if
-	mov	rax,[rbx]
-	test	rax,rax
+	mov	r10,[rbx+rax*8]
+	mov	edi,TREE_HEIGHT-%+1
+	test	r10,r10
 	jz	unregistered_hash
-	mov	rbx,rax
-    if TREE_HEIGHT > 1
-	dec	rdi
-	jnz	follow_tree
-    end if
+	mov	rbx,r10
+    end repeat
     scan_foliage_branches:
 	movzx	eax,[name_kind]
 	cmp	[rbx+SymbolTree_Foliage.name_kind],al
@@ -425,6 +428,7 @@ scan_namespace:
 	stc
 	retn
     unregistered_hash:
+	lea	rbx,[rbx+rax*8]
 	cmp	[symbol_required],0
 	je	name_not_found
 	push	rcx
@@ -557,21 +561,19 @@ get_abstract_symbol:
 	mov	edx,FNV_OFFSET
 	; A local anchor can be keyed by two addresses. Hash every byte
 	; and keep both complete keys for comparison after hash collisions.
-	mov	r10,rcx
-	mov	ecx,8
-    hash_major_identifier:
-	xor	dl,al
-	imul	edx,FNV_PRIME
-	shr	rax,8
-	loop	hash_major_identifier
-	mov	rax,r10
-	mov	ecx,8
-    hash_minor_identifier:
-	xor	dl,al
-	imul	edx,FNV_PRIME
-	shr	rax,8
-	loop	hash_minor_identifier
-	mov	rcx,r10
+    repeat 2
+	if % = 2
+		mov	rax,rcx
+	end if
+	repeat 8
+		movzx	r10d,al
+		xor	edx,r10d
+		imul	edx,FNV_PRIME
+		if % < 8
+			shr	rax,8
+		end if
+	end repeat
+    end repeat
 	mov	[name_kind],NAME_ABSTRACT
 	or	[symbol_required],1
 	or	[symbol_expected],1

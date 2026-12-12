@@ -164,10 +164,10 @@ tokenize_source:
     tokenization_buffer_reserve_ok:
 	movzx	eax,byte [rsi]
 	inc	rsi
-	mov	ah,[rbp+rax]
-	cmp	ah,20h
+	movzx	r8d,byte [rbp+rax]
+	cmp	r8d,20h
 	je	control_character
-	test	ah,ah
+	test	r8d,r8d
 	jnz	make_name_token
     character_token:
 	stosb
@@ -220,16 +220,16 @@ tokenize_source:
     hash_name:
 	mov	[rdi+rbx],al
 	inc	rbx
-	xor	cl,al
-	xor	dl,ah
+	xor	ecx,eax
+	xor	edx,r8d
 	imul	ecx,FNV_PRIME
 	imul	edx,FNV_PRIME
 	movzx	eax,byte [rsi]
 	inc	rsi
-	mov	ah,[rbp+rax]
-	cmp	ah,20h
+	movzx	r8d,byte [rbp+rax]
+	cmp	r8d,20h
 	je	finish_name_token
-	test	ah,ah
+	test	r8d,r8d
 	jnz	hash_name
     finish_name_token:
 	mov	[rdi-4],ebx
@@ -239,7 +239,7 @@ tokenize_source:
 	xor	ecx,ecx
 	mov	[rdi+8],rcx
 	add	rdi,16
-	cmp	ah,20h
+	cmp	r8d,20h
 	jne	character_token
     control_character:
 	cmp	al,20h

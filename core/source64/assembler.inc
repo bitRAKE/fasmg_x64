@@ -2,10 +2,10 @@
 ; RBP points to the character translation table. RSI and RDI normally
 ; walk packed token streams. Save full registers on the stack, including
 ; when preserving a caller's counter or intermediate arithmetic result.
-; R10 is scratch for widening memory operands. The host uses R12-R15
-; across Windows calls and aligns RSP at the API boundary.
-; R11 is scratch for exchanging private state without a locked
-; memory XCHG. These loads and stores preserve flags and are non-atomic.
+; R8-R11 and XMM0-XMM5 are volatile scratch. R12-R15 are reserved
+; for the host. All state is private to one thread. Use plain loads
+; and stores for exchanges. Memory XCHG implicitly locks the bus or
+; cache line even without a LOCK prefix.
 ; Addresses and dispatch entries occupy eight bytes. Individual byte
 ; lengths, token offsets and numeric limbs generally occupy four.
 

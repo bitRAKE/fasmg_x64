@@ -15,10 +15,12 @@ variables:
     storage_free_space dq ?
     storage_free_space_length dd ?
 
+    align 8
     tree_blocks dq ?
     tree_reserve dq ?
     tree_reserve_length dd ?
 
+    align 8
     value_definition_chain dq ?
     retired_definition dq ?
 
@@ -35,6 +37,7 @@ variables:
     other_interceptor_symbol dq ?
     proxy_number dd ?
 
+    align 8
     source_context dq ?
     source_context_maximum_length dd ?
     current_pass dd ?
@@ -85,6 +88,7 @@ variables:
     embedded_context dq ?
     number_of_enclosings dd ?
 
+    align 8
     recognition_context RecognitionContext
     name_token dq ?
     case_sensitive_hash dd ?
@@ -115,6 +119,7 @@ variables:
 
     macro_buffer dq ?
     macro_buffer_length dd ?
+    align 8
     macro_leaf dq ?
     macro_end_position dq ?
 
@@ -122,6 +127,7 @@ variables:
     component_value dq ?
     component_whitespace dd ?
 
+    align 8
     alm_namespace dq ?
     alm_adjusted_context RecognitionContext
     calm_code_buffer Workspace
@@ -136,9 +142,11 @@ variables:
     calm_literals dq ?
     calm_source_pointer dq ?
     calm_rollback_offset dd ?
+    align 8
     calm_preprocessed_source dq ?
     calm_preprocessed_source_offset dd ?
 
+    align 8
     value_position dq ?
     kept_value dq ?
     converter_position dd ?
@@ -161,6 +169,7 @@ variables:
     long_dividend_term dq ?
     long_divisor_term dq ?
     long_divisor_length dd ?
+    align 8
     division_temporary_terms dq ?
     mantissa_tail dd ?
     predicted_shift dd ?
@@ -170,6 +179,7 @@ variables:
     condition_stack_base dq ?
     condition_stack_end dq ?
     initial_parentheses dd ?
+    align 8
     comparator dq ?
     outer_expression dq ?
 
@@ -190,8 +200,10 @@ variables:
     data_area_symbol dq ?
     data_area dq ?
     data_offset dd ?
+    align 8
     file_offset dq ?
     data_length dd ?
+    align 8
     local_path dq ?
 
     error_line_start dq ?
@@ -203,8 +215,10 @@ variables:
 
     source_text dq ?
     source_text_length dd ?
+    align 8
     tokenization_buffer dq ?
     tokenization_buffer_length dd ?
+    align 8
     buffer_end_offset dq ?
     file_data dq ?
     file_cache_pointer dq ?
@@ -219,11 +233,13 @@ variables:
     number_of_values dd ?
     parameter_index dd ?
     value_index dd ?
+    align 8
     value dq ?
     value_length dd ?
     metadata_length dd ?
     sequence_header_cursor dq ?
     sequence_header_length dd ?
+    align 8
     expression_sequence_cursor dq ?
     expression_sequence_end dq ?
     context_boundary dq ?
@@ -240,6 +256,7 @@ variables:
     stored_pattern dq ?
     brackets dd ?
 
+    align 8
     instruction_value dq ?
     instruction_branch dq ?
     instruction_body dq ?

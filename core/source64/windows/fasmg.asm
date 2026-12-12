@@ -477,10 +477,12 @@ section '.bss' readable writeable
 
   include '../variables.inc'
 
+  align 8
   source_path dq ?
   output_path dq ?
   maximum_number_of_passes dd ?
 
+  align 8
   initial_commands dq ?
   initial_commands_length dd ?
   initial_commands_maximum_length dd ?
@@ -495,6 +497,7 @@ section '.bss' readable writeable
   wide_path rw PATH_CAPACITY
   command_line rb COMMAND_CAPACITY
 
+  align 8
   timer dq ?
   tenths dd ?
   verbosity_level db ?

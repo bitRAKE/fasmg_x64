@@ -2,14 +2,15 @@
 
 struct Map
 	hash_mask dd ?
+	free_space_length dd ?
 	linked_blocks dq ?
 	free_space dq ?
-	free_space_length dd ?
 ends
 
 struct MapEntry
 	name dq ?
 	name_length dd ?
+	padding dd ?
 	value dq ?
 	next_entry dq ?
 ends
@@ -18,9 +19,8 @@ create_string_map:
 ; in: cl = number of hash bits
 ; out: rbx - new map
 ; preserves: rsi
-	mov	ebx,1
+	mov	ebx,4
 	shl	ebx,cl
-	shl	ebx,2
 	lea	rcx,[sizeof.Map+rbx*8]
 	call	malloc_fixed
 	xchg	rbx,rax
@@ -215,22 +215,21 @@ hash_string:
 ; preserves: rbx, rsi, rdi
 	mov	edx,FNV_OFFSET
 	jrcxz	hash_asciiz
-	mov	rax,rcx
+	xor	eax,eax
     hash_known_length:
-	xor	dl,[rsi]
-	inc	rsi
+	movzx	r10d,byte [rsi+rax]
+	inc	rax
+	xor	edx,r10d
 	imul	edx,FNV_PRIME
-	loop	hash_known_length
-	mov	rcx,rax
-	sub	rsi,rcx
+	cmp	rax,rcx
+	jb	hash_known_length
 	retn
     hash_asciiz:
+	movzx	eax,byte [rsi+rcx]
 	inc	rcx
-	lodsb
-	xor	dl,al
+	xor	edx,eax
 	imul	edx,FNV_PRIME
 	test	al,al
 	jnz	hash_asciiz
     hash_ready:
-	sub	rsi,rcx
 	retn
