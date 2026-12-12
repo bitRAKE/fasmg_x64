@@ -1,5 +1,18 @@
 LINE_FEED equ 13,10
 
+macro emit_include_name
+	dw 'I','N','C','L','U','D','E',0
+end macro
+
+; Constants used by the Windows host. No Win32 structure layouts.
+INVALID_HANDLE_VALUE = -1
+STD_OUTPUT_HANDLE = -11
+STD_ERROR_HANDLE = -12
+GENERIC_READ = 80000000h
+GENERIC_WRITE = 40000000h
+FILE_SHARE_READ = 1
+CREATE_ALWAYS = 2
+OPEN_EXISTING = 3
 CP_UTF8 = 65001
 PATH_CAPACITY = 32768
 COMMAND_CAPACITY = 3*PATH_CAPACITY

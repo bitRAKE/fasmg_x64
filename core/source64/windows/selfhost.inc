@@ -1,4 +1,4 @@
-include '../../../examples/x86/include/x64.inc'
+include '../../examples/x86/include/x64.inc'
 
 macro struct? name
 	macro ends?!
@@ -15,9 +15,8 @@ macro struct? name
 		namespace .
 end macro
 
-include '../kernel32.inc'
-include '../../../../packages/x86/include/macro/import64.inc'
-include '../../../../packages/x86/include/macro/proc64.inc'
+include '../../../packages/x86/include/macro/import64.inc'
+include '../../../packages/x86/include/macro/proc64.inc'
 
 ; Core routines have a private register ABI. Either stack parity can
 ; reach an API call, including via a tail jump to a fatal error handler.

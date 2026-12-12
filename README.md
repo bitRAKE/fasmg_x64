@@ -62,11 +62,15 @@ timeout.
 
 ## Architecture
 
-- The [AMD64 engine](core/source/amd64) uses 64-bit addresses in workspaces,
+The [AMD64 port audit](core/docs/audit64.md) covers the source layout,
+internal data formats, host interface and remaining work. The Windows
+entry point is [fasmg.asm](core/source64/windows/fasmg.asm).
+
+- The [AMD64 engine](core/source64) uses 64-bit addresses in workspaces,
   symbol trees, expression records, CALM instructions, token caches and
   dispatch tables. The Windows build assembles these sources directly.
   The original sources remain available for the other hosts.
-- The [Windows host](core/source/windows/x64) targets the PE32+ console
+- The [Windows host](core/source64/windows) targets the PE32+ console
   subsystem 10.0. It requests high-entropy ASLR and NX, with a preferred
   image base of `0x140000000` and DIR64 base relocations. Internal routines
   use a private register convention. Calls into Windows use the Win64 ABI.

@@ -1,6 +1,6 @@
 ; Windows AMD64 console host for the native AMD64 engine.
 include 'selfhost.inc'
-include '../../version.inc'
+include '../version.inc'
 
 PE.Settings.Stamp = 0
 PE.Settings.Magic = 20Bh
@@ -12,7 +12,7 @@ PE.Settings.MajorSubsystemVersion = 10
 PE.Settings.MinorSubsystemVersion = 0
 PE.Settings.ImageBase = 140000000h
 format binary as 'exe'
-include '../../../examples/x86/include/format/pe.inc'
+include '../../examples/x86/include/format/pe.inc'
 use64
 namespace PE
  store 10 at PE:OptionalHeader.MajorOperatingSystemVersion
@@ -460,22 +460,22 @@ section '.text' code readable executable
 	pop	rcx
 	jmp	copy_initial_command
 
-  include '../../amd64/symbols.inc'
-  include '../../amd64/assembler.inc'
-  include '../../amd64/expressions.inc'
-  include '../../amd64/conditions.inc'
-  include '../../amd64/floats.inc'
-  include '../../amd64/directives.inc'
-  include '../../amd64/calm.inc'
-  include '../../amd64/errors.inc'
-  include '../../amd64/map.inc'
-  include '../../amd64/reader.inc'
-  include '../../amd64/output.inc'
-  include '../../amd64/console.inc'
+  include '../symbols.inc'
+  include '../assembler.inc'
+  include '../expressions.inc'
+  include '../conditions.inc'
+  include '../floats.inc'
+  include '../directives.inc'
+  include '../calm.inc'
+  include '../errors.inc'
+  include '../map.inc'
+  include '../reader.inc'
+  include '../output.inc'
+  include '../console.inc'
 
 section '.bss' readable writeable
 
-  include '../../amd64/variables.inc'
+  include '../variables.inc'
 
   source_path dq ?
   output_path dq ?
@@ -561,8 +561,8 @@ end data
   _out_of_memory db 'not enough memory to complete the assembly',0
   _code_cannot_be_generated db 'could not generate code within the allowed number of passes',0
 
-  include '../../amd64/tables.inc'
-  include '../../messages.inc'
+  include '../tables.inc'
+  include '../messages.inc'
 
 ; Single language-neutral RT_MANIFEST. Fixed directory timestamps
 ; keep the native build identical across different invocations.

@@ -23,7 +23,8 @@ control_characters db 0,9,0Ah,0Dh,1Ah,20h
 syntactical_characters db '+-/*=<>()[]{}:?!,.|&~#`\;'
 .count = $-syntactical_characters
 
-	include_variable dw 'I','N','C','L','U','D','E',0
+include_variable:
+	emit_include_name
 
 ; Handlers are absolute qwords. The PE writer emits a DIR64 fixup
 ; for each handler so these tables remain valid after rebasing.

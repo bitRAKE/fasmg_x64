@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / 'fasmg.exe'
 REFERENCE = ROOT / 'core/fasmg.exe'
 HEADERS = ROOT / 'core/examples/x86/include'
+SOURCE64 = ROOT / 'core/source64/windows/fasmg.asm'
 
 
 class WindowsAMD64(unittest.TestCase):
@@ -80,11 +81,10 @@ class WindowsAMD64(unittest.TestCase):
 
     def test_relocated_self_host(self):
         # The probe rejects its preferred base and low image/heap addresses.
-        source = ROOT / 'core/source/windows/x64/fasmg.asm'
         probe = self.work / 'probe.exe'
         rebuilt = self.work / 'rebuilt.exe'
-        self.run_assembler('-i', 'VERIFY_HIGH_ADDRESSES = 1', source, probe)
-        self.run_assembler(source, rebuilt, exe=probe)
+        self.run_assembler('-i', 'VERIFY_HIGH_ADDRESSES = 1', SOURCE64, probe)
+        self.run_assembler(SOURCE64, rebuilt, exe=probe)
         self.assertEqual(rebuilt.read_bytes(), NATIVE.read_bytes())
         literal = self.work / 'float.asm'
         literal.write_text('dq (-85.95224645e-39) + (-98.14005730e10)')
@@ -147,11 +147,11 @@ class WindowsAMD64(unittest.TestCase):
                 self.compare(src, *options)
 
     def test_build_hosts(self):
-        for host in ['linux', 'linux/x64', 'windows', 'windows/x64']:
+        for host in ['linux', 'linux/x64', 'windows']:
             with self.subTest(host=host):
-                binary, _ = self.compare(ROOT / 'core/source' / host / 'fasmg.asm')
-                if host == 'windows/x64':
-                    self.assertEqual(binary, NATIVE.read_bytes())
+                self.compare(ROOT / 'core/source' / host / 'fasmg.asm')
+        binary, _ = self.compare(SOURCE64)
+        self.assertEqual(binary, NATIVE.read_bytes())
 
     def test_options_and_include(self):
         inc = self.work / 'include path'

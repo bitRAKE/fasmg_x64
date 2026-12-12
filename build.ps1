@@ -11,7 +11,7 @@ Push-Location -LiteralPath $PSScriptRoot
 try {
     # Resolve headers from this checkout even in a developer command prompt.
     $env:INCLUDE = $null
-    $source = 'core\source\windows\x64\fasmg.asm'
+    $source = 'core\source64\windows\fasmg.asm'
     $null = New-Item -ItemType Directory -Force -Path build
     $first = 'build\stage1.exe'
     $second = 'build\stage2.exe'
