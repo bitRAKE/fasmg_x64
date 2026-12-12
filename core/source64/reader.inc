@@ -198,7 +198,39 @@ tokenize_source:
     copy_string_character:
 	mov	[rdi+rcx],al
 	inc	rcx
-	jmp	copy_string
+	test	cl,15
+	jnz	copy_string
+
+	; Long literal. A token starts with room for all remaining source
+	; bytes plus overhead. Only doubled delimiters can shorten the copy.
+	; Limit each load to the actual input, including its NUL terminator.
+	mov	r9d,[source_text_length]
+	add	r9,[source_text]
+	sub	r9,16
+	movzx	eax,dl
+	imul	eax,01010101h
+	movd	xmm2,eax
+	pshufd	xmm2,xmm2,0
+	mov	eax,1F1F1F1Fh
+	movd	xmm3,eax
+	pshufd	xmm3,xmm3,0
+    copy_literal_block:
+	cmp	rsi,r9
+	ja	copy_string
+	movdqu	xmm0,[rsi]
+	movdqa	xmm1,xmm0
+	pminub	xmm1,xmm3
+	pcmpeqb	xmm1,xmm0		; bytes below space
+	movdqa	xmm4,xmm0
+	pcmpeqb	xmm4,xmm2		; current delimiter
+	por	xmm1,xmm4
+	pmovmskb eax,xmm1
+	test	eax,eax
+	jnz	copy_string		; scalar rules for escapes and endings
+	movdqu	[rdi+rcx],xmm0
+	add	rsi,16
+	add	rcx,16
+	jmp	copy_literal_block
     broken_string:
 	mov	byte [rdi-5],27h
     finish_string_token:

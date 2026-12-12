@@ -141,6 +141,30 @@ class WindowsHost:
         self.compare(source)
 
 
+    def test_literal_blocks(self):
+        # Put closing quotes, escapes, control bytes and high bytes at
+        # each possible position in and around several 16-byte blocks.
+        src = self.work / 'literals.asm'
+        lines = []
+        expected = bytearray()
+        for quote in (b"'", b'"'):
+            for size in range(97):
+                for tail in (b'', quote + b'a' * 35, b'\t\x80\xff' + b'x' * 32):
+                    value = b'x' * size + tail
+                    lines.append(b'db ' + quote + value.replace(quote, quote * 2) + quote)
+                    expected.extend(value)
+        src.write_bytes(b'\r\n'.join(lines))
+        self.assertEqual(self.compare(src)[0], bytes(expected))
+
+    def test_literal_termination(self):
+        src = self.work / 'broken.asm'
+        for index, ending in enumerate((b'', b'\x00', b'\x1a', b'\n', b'\r', b'\r\n')):
+            src.write_bytes(b"db '" + b'x' * (47 + index) + ending + b';' * (32 if ending else 0))
+            result = self.run_assembler(src, 'broken.bin', code=2)
+            reference = self.run_assembler(src, 'broken.bin', exe=REFERENCE, code=2)
+            self.assertEqual(result.stderr, reference.stderr)
+            self.assertEqual(result.stdout, reference.stdout)
+
     def test_examples(self):
         sources = sorted((ROOT / 'core/examples').rglob('*.asm'))
         self.assertGreaterEqual(len(sources), 11)
