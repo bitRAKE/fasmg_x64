@@ -290,6 +290,14 @@ section '.text' code readable executable
     get_option:
 	inc	rsi
 	lodsb
+	cmp	al,'a'
+	je	set_tree_arena
+	cmp	al,'A'
+	je	set_tree_arena
+	cmp	al,'l'
+	je	set_large_pages
+	cmp	al,'L'
+	je	set_large_pages
 	cmp	al,'e'
 	je	set_errors_limit
 	cmp	al,'E'
@@ -321,6 +329,20 @@ section '.text' code readable executable
 	je	find_next_argument
 	test	al,al
 	jnz	error_in_arguments
+	jmp	find_next_argument
+    set_large_pages:
+	mov	[use_large_pages],1
+    set_tree_arena:
+	cmp	[arena_bytes],0
+	jne	error_in_arguments
+	call	get_option_value
+	jc	error_in_arguments
+	test	edx,edx
+	jz	error_in_arguments
+	cmp	edx,MAX_BLOCK_SIZE shr 20
+	ja	error_in_arguments
+	shl	edx,20
+	mov	[arena_bytes],edx
 	jmp	find_next_argument
     set_verbose_mode:
 	call	get_option_value
@@ -488,6 +510,14 @@ section '.bss' readable writeable
   initial_commands_maximum_length dd ?
 
   align 16
+  arena_base dq ?
+  arena_token dq ?
+  requested_privilege rd 4
+  previous_privilege rd 4
+  privilege_length dd ?
+  arena_bytes dd ?
+  use_large_pages db ?
+  align 8
   memory dq ?
   stdout dq ?
   stderr dq ?
@@ -518,7 +548,12 @@ section '.rdata' data readable
 
 data import
 
-	library kernel32,'KERNEL32.DLL'
+	library kernel32,'KERNEL32.DLL',advapi32,'ADVAPI32.DLL'
+
+	import advapi32,\
+	       OpenProcessToken,'OpenProcessToken',\
+	       LookupPrivilegeValueW,'LookupPrivilegeValueW',\
+	       AdjustTokenPrivileges,'AdjustTokenPrivileges'
 
 	import kernel32,\
 	       CloseHandle,'CloseHandle',\
@@ -531,6 +566,10 @@ data import
 	       GetTickCount64,'GetTickCount64',\
 	       ReadFile,'ReadFile',\
 	       SetFilePointerEx,'SetFilePointerEx',\
+	       GetLargePageMinimum,'GetLargePageMinimum',\
+	       GetLastError,'GetLastError',\
+	       VirtualAlloc,'VirtualAlloc',\
+	       VirtualFree,'VirtualFree',\
 	       GetProcessHeap,'GetProcessHeap',\
 	       WriteFile,'WriteFile',\
 	       HeapAlloc,'HeapAlloc',\
@@ -541,10 +580,16 @@ data import
 
 end data
 
+  _lock_memory_name dw 'S','e','L','o','c','k','M','e','m','o','r','y','P','r','i','v','i','l','e','g','e',0
+  _large_pages_failed db 'large-page arena unavailable (check size, memory and Lock pages in memory right)',0
+  _privilege_restore_failed db 'could not restore process token privileges',0
+
   _logo db 'flat assembler  version g.',VERSION,' (Windows x64)',13,10,0
 
   _usage db 'Usage: fasmg source [output]',13,10
 	 db 'Optional settings:',13,10
+	 db '    -a MiB      Initial symbol arena using ordinary pages',13,10
+	 db '    -l MiB      Initial symbol arena using large pages (requires lock pages right)',13,10
 	 db '    -e limit    Set the maximum number of displayed errors (default 1)',13,10
 	 db '    -p limit    Set the maximum allowed number of passes (default 100)',13,10
 	 db '    -r limit    Set the maximum depth of the stack (default 10000)',13,10

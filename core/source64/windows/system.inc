@@ -197,3 +197,94 @@ get_environment_variable:
 	mov	byte [rdi],0
     empty_variable_ready:
 	retn
+
+; The initial symbol arena has process-wide lifetime and never moves.
+; Keep it outside tree_blocks, whose links are owned by HeapFree.
+MEM_COMMIT = 1000h
+MEM_RESERVE = 2000h
+MEM_RELEASE = 8000h
+MEM_LARGE_PAGES = 20000000h
+PAGE_READWRITE = 4
+TOKEN_QUERY = 8
+TOKEN_ADJUST_PRIVILEGES = 20h
+SE_PRIVILEGE_ENABLED = 2
+
+initialize_tree_arena:
+	mov	r12d,[arena_bytes]
+	test	r12d,r12d
+	jz	arena_ready
+	cmp	[use_large_pages],0
+	jne	allocate_large_arena
+	winapi	VirtualAlloc,0,r12,MEM_RESERVE or MEM_COMMIT,PAGE_READWRITE
+	test	rax,rax
+	jz	out_of_memory
+	mov	[arena_base],rax
+    install_arena:
+	mov	[tree_reserve],rax
+	mov	[tree_reserve_length],r12d
+    arena_ready:
+	retn
+
+    allocate_large_arena:
+	; Require a whole number of pages. Never silently increase the
+	; requested amount of locked memory or substitute ordinary pages.
+	winapi	GetLargePageMinimum
+	test	rax,rax
+	jz	large_arena_failed
+	mov	rcx,rax
+	mov	rax,r12
+	xor	edx,edx
+	div	rcx
+	test	rdx,rdx
+	jnz	large_arena_failed
+
+	; Enable an already assigned right only around this one allocation.
+	; TOKEN_PRIVILEGES with one LUID_AND_ATTRIBUTES is four dwords.
+	mov	[requested_privilege],1
+	mov	[requested_privilege+12],SE_PRIVILEGE_ENABLED
+	lea	r8,[requested_privilege+4]
+	winapi	LookupPrivilegeValueW,0,_lock_memory_name,r8
+	test	eax,eax
+	jz	large_arena_failed
+	mov	rcx,-1
+	winapi	OpenProcessToken,rcx,TOKEN_QUERY or TOKEN_ADJUST_PRIVILEGES,arena_token
+	test	eax,eax
+	jz	large_arena_failed
+	lea	r13,[previous_privilege]
+	lea	r14,[privilege_length]
+	winapi	AdjustTokenPrivileges,[arena_token],0,requested_privilege,16,r13,r14
+	test	eax,eax
+	jz	close_arena_token
+	winapi	GetLastError
+	test	eax,eax
+	jnz	close_arena_token
+	winapi	VirtualAlloc,0,r12,MEM_RESERVE or MEM_COMMIT or MEM_LARGE_PAGES,PAGE_READWRITE
+	mov	[arena_base],rax
+	cmp	[previous_privilege],0
+	je	close_arena_token
+	winapi	AdjustTokenPrivileges,[arena_token],0,previous_privilege,0,0,0
+	test	eax,eax
+	jz	arena_restore_failed
+	winapi	GetLastError
+	test	eax,eax
+	jnz	arena_restore_failed
+    close_arena_token:
+	winapi	CloseHandle,[arena_token]
+	mov	rax,[arena_base]
+	test	rax,rax
+	jnz	install_arena
+    large_arena_failed:
+	lea	rbx,[_large_pages_failed]
+	jmp	fatal_error
+    arena_restore_failed:
+	lea	rbx,[_privilege_restore_failed]
+	jmp	fatal_error
+
+release_tree_arena:
+	mov	rcx,[arena_base]
+	test	rcx,rcx
+	jz	arena_released
+	winapi	VirtualFree,rcx,0,MEM_RELEASE
+	mov	[arena_base],0
+    arena_released:
+	retn

@@ -135,6 +135,9 @@ assembly_init:
 	call	create_string_map
 	mov	[auxiliary_output_areas],rbx
 
+	; The host may supply an initial zero-filled symbol arena. Ordinary
+	; chained allocations take over automatically when it fills up.
+	call	initialize_tree_arena
 	mov	ecx,sizeof.SymbolTree_Root + sizeof.SymbolTree_Node
 	call	create_tree_element
 	mov	[root_namespace],rax
@@ -480,6 +483,7 @@ assembly_shutdown:
 
 	mov	rax,[tree_blocks]
 	call	release_chained_blocks
+	call	release_tree_arena
 
 	mov	rax,[storage_blocks]
 	call	release_chained_blocks

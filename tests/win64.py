@@ -1,4 +1,4 @@
-"""Regression tests for the Windows AMD64 fasmg host. Uses only Python 3."""
+"""Regression tests for both Windows AMD64 fasmg hosts. Uses only Python 3."""
 import os
 from pathlib import Path
 import random
@@ -277,6 +277,22 @@ class WindowsAMD64(WindowsHost, unittest.TestCase):
                 types.add(read('H', entry)[0] >> 12)
             pos += block
         self.assertEqual(types - {0}, {10})  # padding and DIR64 only
+
+    def test_symbol_arena(self):
+        for option in [('-a0',), ('-l0',), ('-a4096',), ('-l2', '-a2')]:
+            self.assertIn(b'Usage:', self.run_assembler(*option, SOURCE64, code=1).stdout)
+        # Definitions alone exceed 2 MiB. This also tests the transition
+        # to heap-backed tree blocks and the two release paths.
+        source = self.work / 'arena.asm'
+        source.write_text('\n'.join(f'arena{i} = {i}\n dd arena{i}' for i in range(32000)))
+        expected = b''.join(struct.pack('<I', i) for i in range(32000))
+        modes = ['-a2']
+        if os.environ.get('FASMG_TEST_LARGE_PAGES') == '1':
+            modes.append('-l2')
+        for mode in modes:
+            dest = self.work / (mode + '.bin')
+            self.run_assembler(mode, source, dest)
+            self.assertEqual(dest.read_bytes(), expected)
 
     def test_relocated_self_host(self):
         # The probe rejects its preferred base and low image/heap addresses.
