@@ -231,5 +231,4 @@ hash_string:
 	imul	edx,FNV_PRIME
 	test	al,al
 	jnz	hash_asciiz
-    hash_ready:
 	retn

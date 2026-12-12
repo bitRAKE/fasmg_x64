@@ -1299,7 +1299,7 @@ create_parameter_namespace:
 ; out:
 ;  rax - SymbolTree_Root
 ; preserves: rbx, rdx, rsi, rdi
-	mov	ecx,sizeof.SymbolTree_Root + sizeof.SymbolTree_LocalNode
+	mov	ecx,sizeof.SymbolTree_Root + sizeof.SymbolTree_Node
 	call	create_tree_element
 	or	[rax+SymbolTree_Root.attributes],SYMTREE_LOCAL
 	or	[rax+SymbolTree_Root.flags],NAMESPACE_UNATTACHED
@@ -2735,11 +2735,12 @@ identify_symbol:
 	mov	edx,[rbx+4]
 	lodsd
 	lea	rbx,[rsi+rax]
-	xor	eax,eax
     concatenation_hash:
-	lodsb
-	xor	cl,al
-	xor	dl,[rbp+rax]
+	movzx	eax,byte [rsi]
+	inc	rsi
+	movzx	r8d,byte [rbp+rax]
+	xor	ecx,eax
+	xor	edx,r8d
 	imul	ecx,FNV_PRIME
 	imul	edx,FNV_PRIME
 	stosb

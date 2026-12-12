@@ -29,12 +29,16 @@ macro winapi target*,args&
 	mov	rsp,r15
 end macro
 
-; Long-range count branches preserve arithmetic flags.
+; Branch directly when possible. Both forms preserve arithmetic flags.
 macro jrcxz? target
-	local taken,skip
-	jrcxz taken
-	jmp skip
-    taken:
-	jmp target
-    skip:
+	if target-($+2) >= -128 & target-($+2) <= 127
+		jrcxz target
+	else
+		local taken,skip
+		jrcxz taken
+		jmp skip
+	    taken:
+		jmp target
+	    skip:
+	end if
 end macro

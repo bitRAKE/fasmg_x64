@@ -18,7 +18,7 @@ PATH_CAPACITY = 32768
 COMMAND_CAPACITY = 3*PATH_CAPACITY
 
 system_init:
-	; Keep the character table in a legacy register for AH/DH lookups.
+	; RBP is the character translation table throughout the core.
 	lea	rbp,[characters]
 	winapi	GetProcessHeap
 	mov	[memory],rax

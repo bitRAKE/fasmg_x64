@@ -378,11 +378,12 @@ assemble_alm_instruction:
 	lea	rbx,[rsi+rax]
 	mov	ecx,[case_sensitive_hash]
 	mov	edx,[case_insensitive_hash]
-	xor	eax,eax
       alm_name_hash:
-	lodsb
-	xor	cl,al
-	xor	dl,[rbp+rax]
+	movzx	eax,byte [rsi]
+	inc	rsi
+	movzx	r8d,byte [rbp+rax]
+	xor	ecx,eax
+	xor	edx,r8d
 	imul	ecx,FNV_PRIME
 	imul	edx,FNV_PRIME
 	stosb

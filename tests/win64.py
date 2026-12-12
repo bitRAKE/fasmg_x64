@@ -144,9 +144,30 @@ class WindowsAMD64(unittest.TestCase):
         # Cross the original 4,000-byte source stack several times and
         # exercise snapshot/restore while all of the parents are live.
         src = self.work / 'nested.asm'
-        src.write_text('macro descend: n\n if n > 0\n  descend n-1\n end if\n db 42\nend macro\ndescend 350\n')
+        src.write_text('macro descend: n\n if n > 0\n  descend n-1\n end if\n'
+                       ' db 42\nend macro\ndescend 350\n')
         data, _ = self.compare(src, '-r500')
         self.assertEqual(data, b'*' * 351)
+
+    def test_namespace_traversal(self):
+        # The first pair shares 18 low FNV-1a bits. The second pair has
+        # the same full hash (0x4afdb298) and length. Exercise every slot
+        # at each level, nested namespaces and multipass traversal.
+        names = ['name06722', 'name02599', 'colb6336bc8b860', 'col870b7371502e']
+        names.extend(f'slot{i:04d}' for i in range(2048))
+        lines = ['namespace outer']
+        for level in range(12):
+            lines += [f'dd future{level}', f'namespace child{level}']
+        lines += [f'dd {name}' for name in names]
+        lines += [f'{name} = {n}' for n, name in enumerate(names)]
+        for level in reversed(range(12)):
+            lines += ['end namespace', f'future{level} = {level}']
+        lines += ['end namespace']
+        source = self.work / 'slots.asm'
+        source.write_text('\n'.join(lines))
+        data, _ = self.compare(source)
+        self.assertEqual(data, b''.join(struct.pack('<I', i)
+                                        for i in [*range(12), *range(len(names))]))
 
     def test_unicode_paths(self):
         inc = self.work / '\u03b1 \u6e90'

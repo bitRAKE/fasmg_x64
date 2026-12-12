@@ -10,19 +10,17 @@ struct SymbolTree_Root
       ; root_node SymbolTree_Node
 ends
 
+; The low bit corresponds to branches[0]. Entries are append-only.
 struct SymbolTree_Node
 	branches rq 1 shl TREE_NODE_BITS
-ends
-
-struct SymbolTree_LocalNode
-	branches rq 1 shl LOCAL_TREE_NODE_BITS
+	occupied dq ?
 ends
 
 struct SymbolTree_Foliage
 	name_kind db ?			; NAME_#
 	flags db ?			; FOLIAGE_#
 	reserved dw ?
-	padding dd ?
+	name_hash dd ?
 	name_length dq ?		; NAME_ABSTRACT stores a namespace or counter here
 	name_data dq ?
 	root dq ?			; pointer to SymbolTree_Root
@@ -67,10 +65,9 @@ assert sizeof.SymbolTree_Foliage mod 8 = 0
 assert sizeof.SymbolTree_Leaf mod 8 = 0
 assert sizeof.ValueDefinition mod 8 = 0
 
-TREE_HEIGHT = 4
+TREE_HEIGHT = 3
 TREE_NODE_BITS = 5
-LOCAL_TREE_HEIGHT = 1
-LOCAL_TREE_NODE_BITS = 6
+assert 1 shl TREE_NODE_BITS <= 64
 
 FNV_PRIME = 16777619
 FNV_OFFSET = 2166136261
@@ -291,6 +288,7 @@ scan_namespace:
 ;   cf set when symbol not found
 ; preserves: rcx, [rsi]
 	mov	[symbol_root],rbx
+	mov	r8d,edx
 	test	[rbx+SymbolTree_Root.attributes],SYMTREE_LOCAL
 	jnz	scan_local_namespace
 	add	rbx,sizeof.SymbolTree_Root
@@ -307,6 +305,10 @@ scan_namespace:
 	mov	rbx,r10
     end repeat
     scan_foliage_branches:
+	; Reject different full hashes before fetching name bytes. Equal
+	; hashes still require a key comparison, including both abstract IDs.
+	cmp	[rbx+SymbolTree_Foliage.name_hash],r8d
+	jne	next_foliage_branch
 	movzx	eax,[name_kind]
 	cmp	[rbx+SymbolTree_Foliage.name_kind],al
 	jne	next_foliage_branch
@@ -419,7 +421,7 @@ scan_namespace:
     unregistered_name:
 	cmp	[symbol_required],0
 	je	name_not_found
-	push	rcx
+	push	r8 rcx
 	lea	rbx,[rbx+SymbolTree_Foliage.next]
 	jmp	attach_foliage_branch
     name_not_found:
@@ -428,31 +430,32 @@ scan_namespace:
 	stc
 	retn
     unregistered_hash:
-	lea	rbx,[rbx+rax*8]
 	cmp	[symbol_required],0
 	je	name_not_found
-	push	rcx
-    if TREE_HEIGHT > 1
+	push	r8 rcx
     expand_tree:
-	dec	rdi
+	; Set the bit only when installing a new slot. Hash collisions
+	; extend a foliage list and go directly to attach_foliage_branch.
+	bts	[rbx+SymbolTree_Node.occupied],rax
+	lea	rbx,[rbx+rax*8]
+	dec	edi
 	jz	attach_foliage_branch
 	mov	ecx,sizeof.SymbolTree_Node
 	call	create_tree_element
 	mov	[rbx],rax
 	mov	rbx,rax
-	mov	rax,rdx
+	mov	eax,edx
 	and	eax,(1 shl TREE_NODE_BITS)-1
 	shr	edx,TREE_NODE_BITS
-	lea	rbx,[rbx+rax*8]
 	jmp	expand_tree
-    end if
     attach_foliage_branch:
 	mov	ecx,sizeof.SymbolTree_Foliage + sizeof.SymbolTree_Leaf
 	call	create_tree_element
 	mov	[rbx],rax
 	mov	[symbol_branch],rax
 	mov	rbx,rax
-	pop	rcx
+	pop	rcx r8
+	mov	[rbx+SymbolTree_Foliage.name_hash],r8d
 	mov	rax,[symbol_root]
 	mov	[rbx+SymbolTree_Foliage.root],rax
 	mov	al,[name_kind]
@@ -502,46 +505,14 @@ scan_namespace:
 	jmp	no_defined_symbol_found
     scan_local_namespace:
 	add	rbx,sizeof.SymbolTree_Root
-    if LOCAL_TREE_HEIGHT > 1
-	mov	edi,LOCAL_TREE_HEIGHT
-    follow_local_tree:
-	mov	rax,rdx
-	and	eax,(1 shl LOCAL_TREE_NODE_BITS)-1
-	shr	edx,LOCAL_TREE_NODE_BITS
-	lea	rbx,[rbx+rax*8]
-    else
-	and	edx,(1 shl LOCAL_TREE_NODE_BITS)-1
-	lea	rbx,[rbx+rdx*8]
-    end if
-	mov	rax,[rbx]
-	test	rax,rax
-	jz	local_unregistered_hash
-	mov	rbx,rax
-    if LOCAL_TREE_HEIGHT > 1
-	dec	rdi
-	jnz	follow_local_tree
-    end if
+	mov	eax,edx
+	and	eax,(1 shl TREE_NODE_BITS)-1
+	mov	r10,[rbx+rax*8]
+	mov	edi,1
+	test	r10,r10
+	jz	unregistered_hash
+	mov	rbx,r10
 	jmp	scan_foliage_branches
-    local_unregistered_hash:
-	cmp	[symbol_required],0
-	je	name_not_found
-	push	rcx
-    if LOCAL_TREE_HEIGHT > 1
-    expand_local_tree:
-	dec	rdi
-	jz	attach_foliage_branch
-	mov	ecx,sizeof.SymbolTree_LocalNode
-	call	create_tree_element
-	mov	[rbx],rax
-	mov	rbx,rax
-	mov	rax,rdx
-	and	eax,(1 shl LOCAL_TREE_NODE_BITS)-1
-	shr	edx,LOCAL_TREE_NODE_BITS
-	lea	rbx,[rbx+rax*8]
-	jmp	expand_local_tree
-    else
-	jmp	attach_foliage_branch
-    end if
 
 get_abstract_symbol:
 ; in:
@@ -692,7 +663,7 @@ get_local_namespace:
 	mov	rbx,[rdx+SymbolTree_Foliage.child_namespace]
 	test	rbx,rbx
 	jnz	symbol_namespace_ok
-	mov	ecx,sizeof.SymbolTree_Root + sizeof.SymbolTree_LocalNode
+	mov	ecx,sizeof.SymbolTree_Root + sizeof.SymbolTree_Node
 	call	create_tree_element
 	or	[rax+SymbolTree_Root.attributes],SYMTREE_LOCAL
 	or	[rax+SymbolTree_Root.flags],NAMESPACE_LOCAL
@@ -1389,9 +1360,7 @@ detect_mispredictions:
 	xor	eax,eax
 	mov	[rbx+SymbolTree_Root.current_label],rax
 	and	[rbx+SymbolTree_Root.flags],not NAMESPACE_LABEL_FORWARDING
-	test	[rbx+SymbolTree_Root.attributes],SYMTREE_LOCAL
-	jnz	browse_local_tree
-	add	rbx,sizeof.SymbolTree_Root
+	; Reserve enough for a full tree even for a local namespace.
 	mov	rax,[tree_stack_end]
 	sub	rax,TREE_HEIGHT*16+32
 	cmp	rdx,rax
@@ -1409,16 +1378,25 @@ detect_mispredictions:
 	add	rax,rcx
 	mov	[tree_stack_end],rax
     tree_stack_prepared:
-	mov	ecx,TREE_HEIGHT
+	; CL counts levels left, CH is this namespace's total depth.
+	mov	ecx,TREE_HEIGHT*101h
+	test	[rbx+SymbolTree_Root.attributes],SYMTREE_LOCAL
+	jz	browse_root_node
+	mov	ecx,101h
+    browse_root_node:
+	add	rbx,sizeof.SymbolTree_Root
     browse_node:
-	mov	rdi,rbx
+	mov	rdi,[rbx+SymbolTree_Node.occupied]
 	dec	cl
     browse_branch:
-	cmp	qword [rdi],0
-	je	branch_browsed
+	; Consume the local copy in increasing slot order. The saved
+	; iterator is the remaining mask, including across child scopes.
+	bsf	rax,rdi
+	jz	node_finished
+	btr	rdi,rax
+	mov	rsi,[rbx+rax*8]
 	test	cl,cl
 	jnz	deeper_node
-	mov	rsi,[rdi]
     browse_foliage:
 	mov	rax,[rsi+SymbolTree_Foliage.child_namespace]
 	test	rax,rax
@@ -1430,27 +1408,6 @@ detect_mispredictions:
 	add	rdx,32
 	mov	rbx,rax
 	jmp	browse_from_root
-    browse_local_tree:
-	add	rbx,sizeof.SymbolTree_Root
-	mov	rax,[tree_stack_end]
-	sub	rax,LOCAL_TREE_HEIGHT*16+32
-	cmp	rdx,rax
-	jbe	local_tree_stack_prepared
-	mov	rax,[tree_stack_base]
-	sub	rdx,rax
-	mov	rcx,[tree_stack_end]
-	sub	rcx,rax
-	add	rcx,LOCAL_TREE_HEIGHT*16+32
-	push	rdx
-	call	grow_stack
-	pop	rdx
-	add	rdx,rax
-	mov	[tree_stack_base],rax
-	add	rax,rcx
-	mov	[tree_stack_end],rax
-    local_tree_stack_prepared:
-	mov	ecx,LOCAL_TREE_HEIGHT + 1 shl 8
-	jmp	browse_node
     subtree_browsed:
 	mov	rax,rsi
 	add	rax,sizeof.SymbolTree_Foliage
@@ -1533,37 +1490,20 @@ detect_mispredictions:
 	mov	rsi,[rsi+SymbolTree_Foliage.next]
 	test	rsi,rsi
 	jnz	browse_foliage
-    branch_browsed:
-	test	ch,ch
-	jnz	local_branch_browsed
-	add	rdi,8
-	lea	rax,[rbx+sizeof.SymbolTree_Node]
-	cmp	rdi,rax
-	jne	browse_branch
+	jmp	browse_branch
+    node_finished:
 	inc	cl
-	cmp	cl,TREE_HEIGHT
+	cmp	cl,ch
 	je	tree_browsed
 	sub	rdx,16
 	mov	rbx,[rdx]
 	mov	rdi,[rdx+8]
-	jmp	branch_browsed
-    local_branch_browsed:
-	add	rdi,8
-	lea	rax,[rbx+sizeof.SymbolTree_LocalNode]
-	cmp	rdi,rax
-	jne	browse_branch
-	inc	cl
-	cmp	cl,LOCAL_TREE_HEIGHT
-	je	tree_browsed
-	sub	rdx,16
-	mov	rbx,[rdx]
-	mov	rdi,[rdx+8]
-	jmp	local_branch_browsed
+	jmp	browse_branch
     deeper_node:
 	mov	[rdx],rbx
 	mov	[rdx+8],rdi
 	add	rdx,16
-	mov	rbx,[rdi]
+	mov	rbx,rsi
 	jmp	browse_node
     tree_browsed:
 	cmp	rdx,[tree_stack_base]
