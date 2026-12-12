@@ -1,18 +1,17 @@
 # AMD64 core audit
 
-Reviewed the g.l8vn Windows console port at `d3280c0` against upstream
-`e888130` and the earlier Windows AMD64 host at `2d99541` in fasmg_x86.
-The external-project follow-up covers the wide integer fix at `ba977f8`.
-This review covers the native core, its Windows projection and the emitted
-PE. The other hosts are comparison targets.
+The Windows 11 console port at `3ede5ed` builds on g.l8vn. The reference
+points are upstream `e888130` and the earlier Windows AMD64 host at
+`2d99541` in fasmg_x86. The native source tree assumes single-threaded
+execution on a modern x64 machine with ample memory. The original
+`core/source` is the compact implementation.
 
-**Main findings.** The data-label workspace fix is in `d3280c0`.
-The fsprite tests exposed a second pointer error in wide integer to
-float conversion, fixed in `ba977f8`. The next correctness work is to
-check large reservations before narrowing them. Four changes to memory
-exchanges more than halved median self-build time on the test machine.
-The [external measurements](#external-projects) compare the same
-optimization on project builds. It remains on a separate branch.
+The current build includes the workspace fix (`d3280c0`), the wide
+integer fix (`ba977f8`), full-width growth checks, ordinary loads and
+stores at every former memory exchange and a new symbol-tree layout.
+See [the implementation](#throughput-changes) and [the comparison
+with the older executables](#current-measurements). Future work includes
+forcing workspace moves under test and reviewing large tokenizer reserves.
 
 ## Source layout and synchronization
 
@@ -97,17 +96,32 @@ retain their original widths.
 Win32 assembler and Python's binary64 conversion. The test covers short
 tails, the first byte beyond the rounding tail, and values up to 1,001 bits.
 
-### Open — large allocations and moving buffers
+### Fixed — reservations that could wrap before allocation
 
-These are code-review findings. The multi-gigabyte cases have not been
-run with real allocations.
+In `b856cfc`, [expressions.inc](../source64/expressions.inc)
+`convert_number_back` computes `length * 4 + 8` with a 64-bit LEA. A
+length of `0x3ffffffe` requires exactly 4 GiB. The former dword shift
+wrapped that reserve to zero. [directives.inc](../source64/directives.inc)
+`add_directive_block` now rounds the payload to four bytes in RCX, adds
+the source snapshot and header, and accounts for the live stack prefix.
+A zero-byte payload still contributes zero bytes.
+
+The shared `growth_capacity` routine checks the full minimum before
+adding 50% headroom. Only the headroom can be clipped. The Windows
+allocator rounds the result up to 16 bytes. Workspace, stack, value
+expansion and initialized output growth use this calculation. A 3 GiB
+minimum now produces `0xfffffff0` instead of wrapping to zero.
+`test_capacity_limits` runs the actual routines in a probe. It checks
+the growth calculation, the maximum plus one, a synthetic 4 GiB
+directive payload and the numeric conversion above. Each oversized
+request must produce exit 3 and the memory diagnostic. These tests do
+not allocate a multi-gigabyte block.
+
+### Open — large allocations and moving buffers
 
 | Priority | Routine and observation | Proposed change and verification |
 | --- | --- | --- |
-| High | [expressions.inc](../source64/expressions.inc) `convert_number_back` computes `(length + 2) * 4` using `shl ecx,2`. For a length of `0x3ffffffe` the reserve becomes zero. The later LEA computes the destination with a full-width index. | Shift RCX and reject an unrepresentable capacity before any copy. Test the size calculation independently at the last fitting length and the next two lengths. |
-| High | [directives.inc](../source64/directives.inc) `add_directive_block` rounds additional data to four bytes with DEC, AND and ADD on ECX. The caller `conditionally_repeated_block` has already added header and optional context bytes in RCX. | Round in RCX, check the whole frame including the source snapshot and then narrow. Preserve the zero-byte case. Exercise counts near the capacity limit with a test allocator. |
 | High | The core has 134 direct calls to `reserve_workspace` in [assembler.inc](../source64/assembler.inc) and its callers. A saved pointer can survive in another register, on the stack or in a global when a block moves. | Add a test allocator that always moves on growth, copies the valid bytes and retires the old allocation. Stress nested MATCH, CALM literal conversion, error snapshots and labels. Use offsets or reload bases across calls. |
-| Medium | `reserve_workspace`, `grow_stack`, [symbols.inc](../source64/symbols.inc) `expand_value` and [output.inc](../source64/output.inc) `initialize_output` each round capacity using bit scans and shifts. For example, a 3 GiB request in `reserve_workspace` rounds to 4 GiB and the dword result fails the growth check. | Check the minimum in 64 bits first. If the preferred growth exceeds the limit, consider an exact aligned allocation when it fits. Test both successful growth and controlled failure. |
 | Medium | [reader.inc](../source64/reader.inc) `tokenize_source` initially asks for twice the source length including NUL plus 22. Even a mostly literal source near 2 GiB can exceed the buffer ceiling before tokenization. | Separate the initial estimate from the necessary reserve. Measure expansion on identifier-heavy and literal-heavy files before changing the growth rule. |
 
 The Windows allocator accepts at most `0xfffffff0` bytes per request,
@@ -123,9 +137,9 @@ heap exceeding 4 GiB.
 
 * The core uses a private register convention. RSI and RDI usually walk
   packed streams. RBP must point at `characters` before `assembly_init`.
-  [reader.inc](../source64/reader.inc) uses AH with `[rbp+rax]`. An extended
-  base or index would require a REX prefix, which excludes AH. R10 is
-  scratch for widened operands. The host uses R12 through R15.
+  [reader.inc](../source64/reader.inc) zero-extends both the source byte
+  and its table translation for the two FNV hashes. R8 through R11 and
+  XMM0 through XMM5 are volatile scratch. The host reserves R12 through R15.
 * [selfhost.inc](../source64/windows/selfhost.inc) saves RSP in R15, aligns
   the stack and uses `invoke` from the bundled `proc64.inc` for Win64
   arguments and home space. Stack saves occupy eight bytes. For example,
@@ -157,7 +171,7 @@ heap exceeding 4 GiB.
   non-ASCII output separately from captured byte output. The manifest
   declares long-path awareness. The current Unicode test uses short paths.
 
-### Packed records and streams
+### Records and packed streams
 
 The sizes below were read with `sizeof` after including each Windows
 entry point. The private `struct` macro adds no implicit alignment.
@@ -169,12 +183,12 @@ encoded copies of it.
 | Workspace | 8 | 16 | Two pointers |
 | SourceContext / SourceEntry | 4 / 36 | 4 / 48 | A count followed by entries. Offsets within source text stay dwords. |
 | RecognitionContext / LineExcerpt | 8 / 16 | 16 / 32 | Namespace and label pointers. Several iterator paths scale the excerpt index by 32. |
-| SymbolTree_Foliage / SymbolTree_Leaf | 24 / 32 | 44 / 56 | An abstract name can use both name fields as full-width identifiers. |
-| ValueDefinition | 32 | 44 | `value` can be a pointer, handler or inline value. Lengths, pass and reference count stay dwords. |
+| SymbolTree_Foliage / SymbolTree_Leaf | 24 / 32 | 48 / 56 | An abstract name can use both name fields as full-width identifiers. |
+| ValueDefinition | 32 | 48 | `value` can be a pointer, handler or inline value. Lengths, pass and reference count stay dwords. |
 | ExpressionTerm | 12 | 20 | A dword of attributes and two qwords for metadata and value |
 | CompiledMacroHeader / CompiledMacroArgument | 16 / 16 | 24 / 20 | Symbol leaves are pointers. Literal and default-value offsets stay dwords. |
 | DirectiveBlock / Error | 24 / 24 | 32 / 40 | Associated variable-size source snapshots use the new SourceEntry stride. |
-| Map / MapEntry | 16 / 16 | 24 / 28 | Pointer-sized buckets and links, dword hash mask and key length |
+| Map / MapEntry | 16 / 16 | 24 / 32 | Pointer-sized buckets and links, dword hash mask and key length |
 | OutputArea / AreaHeader | 12 / 12 | 16 / 12 | Cached position and definition pointer are qwords. The header retains three dwords. |
 | FileData / FileCache | 12 / 16 | 16 / 20 | File length and cache offset are qwords. A cache chunk has a dword length. |
 | FloatData | 24 | 24 | Dword flags and exponent, four 32-bit mantissa segments |
@@ -205,12 +219,87 @@ encoded copies of it.
   remains a dword. CALM bytecode contains live addresses and is private
   to one process.
 
-## Optimization experiments
+## Throughput changes
 
-**Try the four global exchanges first.** In the reviewed image the
-following qwords start at byte 60 of a 64-byte cache line. Each
-memory-form XCHG performs a locked read-modify-write spanning two lines.
-All four sites operate on private state in the single-threaded console host.
+### Single-threaded state
+
+The core has one owner for its globals, stacks and heap records. The
+executable uses no memory-form XCHG in the core. `6a9eed2` completed the
+conversion of the original 104 sites, including stack operands and
+indirect fields. Where a register already holds the new value, a load
+and store suffice. Otherwise a volatile register holds the old value.
+MOV preserves flags, which matters where the surrounding code consumes
+carry or zero. Register-to-register exchanges remain valid. A future
+parallel host would need isolated assembly state per worker.
+
+### Native arithmetic and copying
+
+* `c91eee3` replaces sixteen partial dword products and a global scratch
+  accumulator with four full-width products. [floats.inc](../source64/floats.inc)
+  rotates each pair of high-first dwords by 32 bits, combines the cross
+  products with carry and restores the original ordering. Inputs may
+  alias the destination. The original loop also ORs the low halves of
+  three intermediate dword products into its sticky bit. Three IMULs
+  preserve this behavior. Omitting them changed `trunc (3335.456e51)`.
+  `test_mantissa_products` includes that case, both operand orders,
+  low-bit rounding boundaries and decimal exponent scaling.
+* `b856cfc` clears and copies each 48-byte SourceEntry with three
+  unaligned 16-byte SSE2 stores. The four-byte SourceContext header
+  precludes assuming 16-byte alignment. A size assertion protects the
+  unrolled code. `create_source_entry` now uses `grow_stack` after
+  exhausting the initial 4,000 bytes. `test_deep_source_context` checks
+  350 nested macro calls, each with a conditional and a source snapshot.
+* `3ede5ed` emits a direct JRCXZ for in-range destinations and keeps
+  the flag-preserving trampoline for longer distances. The changes
+  use the AMD64 baseline instruction set.
+
+### Symbol lookup and traversal
+
+`722a1a2` aligns qword globals and the pointer fields in the symbol
+arena and maps. Arena elements start after an eight-byte block link.
+The leaf's last-use pass fills the space before its first pointer.
+The name hashes still use FNV-1a. Tokenization, concatenation and map
+hashing use zero-extended bytes, and the abstract key path unrolls
+the hash of both eight-byte identifiers.
+
+In `3ede5ed` ordinary namespaces use three levels of 32 slots. Local
+namespaces use one level of the same node type. The three dependent
+lookups are unrolled. Each 264-byte node has a qword mask after its
+pointers. Insertion sets one bit for each newly populated slot. Slots
+are append-only. At the end of each pass `detect_mispredictions` uses
+BSF and BTR on a private copy of the mask to visit only populated
+slots in ascending order. The traversal stack saves the remaining
+mask across each descent. The full hash in SymbolTree_Foliage rejects
+unrelated keys sharing the 15-bit path. Matching hashes still require
+a key comparison. `test_namespace_traversal` exercises nested forward
+references and two distinct names with the same `0x4afdb298` hash.
+
+**Layout experiment.** Before adding the full-hash check, one serial
+run per layout on the five projects favored three levels of 32 slots
+in every case. Peak process working sets in MiB were measured separately
+from the final timing comparison with GetProcessMemoryInfo.
+
+| Workload | 4 × 32 | 3 × 64 | 3 × 32 |
+| --- | ---: | ---: | ---: |
+| PSDK edit_view | 217.8 | 255.5 | 165.0 |
+| vk.fasmg everything | 160.8 | 194.9 | 117.0 |
+| vk.gui studio | 293.7 | 354.4 | 222.2 |
+| vk.game editor | 235.0 | 284.1 | 176.2 |
+| fsprite Vulkan | 168.3 | 178.1 | 150.2 |
+
+There is a cost for dense namespaces. A source with 200,000 forward
+references (`dd sym0` through `dd sym199999`) followed by corresponding
+integer definitions favored three levels of 64 slots. The 32-slot tree
+has more collisions. On a follow-up run caching the full hash in four
+bytes of existing padding reduced two 32-slot runs from 0.373 and
+0.391 s to 0.349 and 0.353 s. The old four-exchange build took 0.337 s.
+Revisit the fanout for projects with very large flat namespaces.
+
+## Earlier optimization experiments
+
+In the original layout these qwords began at byte 60 of a 64-byte
+cache line. The implicit locks of the four memory exchanges crossed
+a line boundary. The RVAs below are historical.
 
 | Global | RVA | Use sites |
 | --- | ---: | --- |
@@ -226,12 +315,9 @@ mov [stored_position],rsi
 mov rsi,r11
 ```
 
-The three MOVs preserve flags and use R11 as temporary storage. They
-give up atomicity. For the sites with a zero input, the next experiment
-can load the old value and explicitly clear the slot. Another option is
-to align the qword globals in [variables.inc](../source64/variables.inc)
-without changing the packed stream formats. Recheck all addresses after
-a layout change. Aligning just one field can move the problem elsewhere.
+The three MOVs preserve flags and use R11 as temporary storage.
+The current implementation can use a shorter load and store pair
+when the incoming value is already held in another register.
 
 ### Measurements
 
@@ -259,26 +345,16 @@ exchanges alone. In the branch trial, use a direct JRCXZ when
 otherwise. Disassembly of the baseline showed 38 of 40 sites in range.
 A flag-changing TEST/JZ substitution would require checking each caller.
 
-These results identify candidates for follow-up. The four-site trial
-ranged from 0.516 to 1.479 seconds. The small branch timing difference
-is inconclusive, though the size saving is measurable. Repeat on other
-machines and on a symbol-heavy input, an arithmetic input and both
-petabyte controls before choosing a default. Run the full regression
-suite on any candidate. The later four-site branch received additional
-coverage as described below.
+The early four-site trial ranged from 0.516 to 1.479 seconds.
+The branch timing difference was inconclusive. The subsequent project
+benchmarks below used the corrected builds.
 
 ### Other opportunities
 
-* [map.inc](../source64/map.inc) `create_string_map` shifts by CL and
-  then by two more bits. The four callers request 10, 12, 10 and 7,
-  giving 25,088 qword buckets (196 KiB) before any entries. This matches
-  the original bucket counts. Measure collision chains, startup and
-  resident memory before changing the sizing rule.
-* `create_source_entry` grows to the next requested entry with 16-byte
-  heap rounding. Beyond the initial 4,000 bytes, each 48-byte entry can
-  require another reallocation. Try geometric growth using `grow_stack`.
-  Compare allocation counts on the include cycle and ensure the same
-  recursion-limit diagnostic and source chain.
+* [map.inc](../source64/map.inc) `create_string_map` starts with four
+  buckets and shifts by CL. The four callers request 10, 12, 10 and 7,
+  giving 25,088 qword buckets (196 KiB) before any entries. Measure
+  collision chains, startup and resident memory before changing the rule.
 * Replace repeated literal strides with named sizes or assembly-time
   assertions. Start with the 12-byte operator entries, the 12-byte CALM
   prefix, 16-byte macro parameter slots and the tokenizer's 22-byte
@@ -287,12 +363,10 @@ coverage as described below.
 
 ## External projects
 
-[tests/external.py](../../tests/external.py) runs the reference
-`core/fasmg.exe`, the corrected native host at `ba977f8` and optionally an
-experimental executable. The four-exchange trial at `0aa869a` on
-`perf/four-exchanges` includes the same wide-integer fix. Only the
-four exchange sequences and the R11 comment differ in the core sources.
-The [README](../../README.md#external-projects) gives reproduction commands.
+[tests/external.py](../../tests/external.py) compares the Win32
+`core/fasmg.exe` with the current native host and optional comparison
+builds. The [README](../../README.md#external-projects) gives reproduction
+commands. All native builds compared below contain the wide-integer fix.
 
 The runner uses the project's own includes for PSDK, the local fasm2
 headers for the Vulkan and gBASIC projects, and the existing generated
@@ -310,7 +384,7 @@ can change the measurements. Rerun the comparison when those inputs change.
 
 ### Output comparison
 
-Both AMD64 builds matched Win32 on all 59 cases. Each host produced
+All three AMD64 builds matched Win32 on all 59 cases. Each host produced
 67 files totaling 86,466,335 bytes. The names, sizes and SHA-256 hashes
 matched, as did standard output and diagnostics.
 
@@ -325,7 +399,31 @@ matched, as did standard output and diagnostics.
 The fsprite cases cover the assembler targets for `fsprite`, `poses`
 and `states` in `make.cmd`. HTML wrapping is outside the comparison.
 
-### Timings
+### Current measurements
+
+Four serial rounds per workload on the Ryzen 9 7945HX running Windows 11
+rotated the hosts through all four positions. The columns show median
+wall seconds. The starting build was `363c494`, the four-exchange build
+was `e84a156` and the optimized executable was `3ede5ed`. Each assembly
+included process startup and file I/O. Hashing ran outside the timer.
+All 80 runs matched their case's Win32 output and diagnostics.
+
+| Workload | Win32 | Starting AMD64 | Four exchanges | Optimized AMD64 | Time saved vs start |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| PSDK edit_view | 1.851 | 4.001 | 2.358 | 2.025 | 49.4% |
+| vk.fasmg everything | 0.367 | 0.823 | 0.469 | 0.401 | 51.3% |
+| vk.gui studio | 2.028 | 4.870 | 2.521 | 2.230 | 54.2% |
+| vk.game editor | 2.055 | 4.193 | 2.449 | 2.185 | 47.9% |
+| fsprite Vulkan | 2.050 | 5.041 | 2.293 | 2.127 | 57.8% |
+| Sum of unrounded medians | 8.352 | 18.927 | 10.090 | 8.968 | 52.6% |
+
+The optimized host saved 11.1% against the four-site change alone.
+It still took 7.4% longer than Win32 on this measure. The medians
+combine five specific inputs with equal weight per build. System
+load and clock speeds can vary considerably. Compare columns within
+a run and repeat on other CPUs before generalizing.
+
+### Earlier timings at `ba977f8` and `0aa869a`
 
 The table gives median wall seconds for three serial rounds per case on
 the Ryzen 9 7945HX. The hosts rotated through first, second and third place.
@@ -333,7 +431,7 @@ Times include process startup, reading the inputs, assembly and output
 writes. The runner hashes the products after stopping the timer. Each of
 the 45 assemblies had to match the first Win32 run for its case.
 
-| Input | Win32 | AMD64 main | Four exchanges | Time saved vs main |
+| Input | Win32 | AMD64 baseline | Four exchanges | Time saved vs baseline |
 | --- | ---: | ---: | ---: | ---: |
 | `psdk.fasmg/modules/edit/edit_view.asm` | 2.795 | 4.772 | 2.965 | 37.9% |
 | `vk.fasmg/tests/vk/everything.asm` | 0.446 | 1.023 | 0.608 | 40.6% |
@@ -341,13 +439,9 @@ the 45 assemblies had to match the first Win32 run for its case.
 | `vk.game/build/sample/editor.asm` | 2.719 | 5.246 | 2.888 | 45.0% |
 | `fsprite/fsprite.gbas` (Vulkan) | 2.715 | 6.488 | 2.938 | 54.7% |
 
-The five medians sum to 23.210 s on main and 12.722 s on the trial
-branch, a 45.2% reduction. Win32 totaled 11.942 s. The trial was faster
-than main in every case, with no overlap between the observed native
-and trial time ranges within each case. Win32 still had the lowest
-median on all five. The trial is worth carrying forward for the
-single-threaded host. The measurements do not establish the same gains
-on other processors or with a different data layout.
+Those earlier runs used the same two native binaries as the starting
+and four-exchange columns above. The comparison within the earlier
+run gave a 45.2% reduction in the sum of medians.
 
 ## Verification
 
@@ -361,17 +455,21 @@ py -3 tests\win64.py
 py -3 tests\hang_suite.py 'C:\git\!bitRAKE\odd_tests\hang-suite'
 ```
 
-Both tested AMD64 executables are 80,896 bytes. Their SHA-256 digests are
+The current AMD64 executable is 81,408 bytes, up 512 from the starting
+build. The code section grew from 70,208 to 70,837 bytes. SHA-256
+digests for the native executables follow.
 
+* `3ede5ed` — `654F5A4BD7B8632DF18445B8A56AC76B198487C4B1F1047F6FC89591891DEB8F`
 * `ba977f8` — `EAA6319A5045D9CCF693821B2285C739EED1EAC4F8F21C2D7C6187B53E8B141F`
 * `0aa869a` — `FEAF8BA36C7CC1E503D50BBC40F83D0B070EA7AE3A23FA57F92FD54983B62E9F`
 
-Both builds passed the following checks.
+The current build passed the following checks.
 
-* All 15 groups in [win64.py](../../tests/win64.py) passed. They include
+* All 19 groups in [win64.py](../../tests/win64.py) passed. They include
   53 examples, four host builds, 6,150 arithmetic cases, 14 wide
-  integer conversions, the large-label
-  boundary, Unicode paths and reads across 4 GiB in a sparse file.
+  integer conversions, 1,266 mantissa cases, namespace collisions,
+  deep recursion, capacity limits, the large-label boundary, Unicode
+  paths and reads across 4 GiB in a sparse file.
   The instrumented build rejects low heap addresses, requires a rebased
   image above 4 GiB and follows the live addition handler through the
   operator table. It also tests the float converter with dirty scratch

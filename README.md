@@ -34,8 +34,10 @@ same SHA-256 digest.
 
 The tests use Python 3 and the Win32 reference. They compare output for
 the bundled core and package examples, four host builds and 6,150 arithmetic
-cases. They exercise Unicode paths, command-line switches, diagnostics,
-pass limits, output growth and reads across the 4 GiB file boundary
+cases. Additional checks cover rounding, symbol hash collisions, deep
+source stacks and capacity limits. They exercise Unicode paths,
+command-line switches, diagnostics, pass limits, output growth and reads
+across the 4 GiB file boundary
 (on volumes with sparse file support).
 
 The relocation test builds a separate executable with
@@ -65,18 +67,20 @@ py -3 tests\external.py --match states.ir
 py -3 tests\external.py --benchmark --report build\timings.json
 ```
 
-Add `--candidate path\to\another.exe` to compare a third assembler.
-To reproduce the four-exchange comparison from `main` using the local
-experiment branch, extract its tracked executable without switching branches.
+Use `--baseline` and `--candidate` for additional native executables.
+To repeat the [optimization measurements](core/docs/audit64.md#current-measurements)
+on `main`, extract the earlier tracked executables and rotate all four
+hosts through each position. This works with the local Git history.
 
 ```powershell
 New-Item -ItemType Directory -Force build | Out-Null
-py -3 -c "from pathlib import Path; import subprocess; Path('build/four-exchanges.exe').write_bytes(subprocess.check_output(['git','show','perf/four-exchanges:fasmg.exe']))"
-py -3 tests\external.py --candidate build\four-exchanges.exe --benchmark --report build\timings.json
+py -3 -c "from pathlib import Path; import subprocess; Path('build/pre-optimization.exe').write_bytes(subprocess.check_output(['git','show','363c494:fasmg.exe']))"
+py -3 -c "from pathlib import Path; import subprocess; Path('build/four-exchanges.exe').write_bytes(subprocess.check_output(['git','show','e84a156:fasmg.exe']))"
+py -3 tests\external.py --benchmark --repeat 4 --baseline build\pre-optimization.exe --candidate build\four-exchanges.exe --report build\optimized-timings.json
 ```
 
 The benchmark selects one case per project and rotates the host order
-across three serial rounds. Each round must reproduce the reference.
+across three serial rounds by default. Each round must reproduce the reference.
 Use `--repeat` to change the round count. Parallel runs are for correctness
 only. See the [audit](core/docs/audit64.md) for measurements and limitations.
 
@@ -105,7 +109,13 @@ entry point is [fasmg.asm](core/source64/windows/fasmg.asm).
 - The [AMD64 engine](core/source64) uses 64-bit addresses in workspaces,
   symbol trees, expression records, CALM instructions, token caches and
   dispatch tables. The Windows build assembles these sources directly.
-  The original sources remain available for the other hosts.
+  The [original core](core/source) remains available for systems with
+  tight memory limits.
+- The native core assumes one thread owns the assembly state. It favors
+  throughput on modern x64 CPUs with ample RAM. Symbol tables use aligned
+  pointers and occupancy masks. The assembler copies source entries with
+  SSE2, uses 64-bit mantissa products and grows working buffers geometrically.
+  The changes require no optional CPU extensions beyond baseline AMD64.
 - The [Windows host](core/source64/windows) targets the PE32+ console
   subsystem 10.0. It requests high-entropy ASLR and NX, with a preferred
   image base of `0x140000000` and DIR64 base relocations. Internal routines
@@ -118,7 +128,8 @@ entry point is [fasmg.asm](core/source64/windows/fasmg.asm).
 - HeapAlloc and HeapReAlloc use the process heap without a low-address
   requirement. Individual buffers, source lengths and offsets within
   values still use 32-bit counts. A single buffer must fit below 4 GiB
-  including its metadata and growth margin. File positions are 64-bit.
+  including its metadata. Growth headroom is capped at the buffer limit.
+  File positions are 64-bit.
 
 This fork builds on the Windows host at `2d99541` and upstream
 [fasmg g.l8vn](https://github.com/tgrysztar/fasmg/commit/e888130a6a3d5b4c38fb965e6b94ebbc01dd703d).

@@ -1,4 +1,4 @@
-"""Assemble real projects with the Win32 reference, native host and optional candidate."""
+"""Assemble real projects with the Win32 reference, native host and optional comparison builds."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -151,6 +151,7 @@ def main():
     parser.add_argument('--git', type=Path, default=ROOT.parent)
     parser.add_argument('--fsprite', type=Path, default=Path(r'C:\_0\gBASIC\001\project\fsprite'))
     parser.add_argument('--reference', type=Path, default=ROOT/'core/fasmg.exe')
+    parser.add_argument('--baseline', type=Path, help='earlier native build')
     parser.add_argument('--candidate', type=Path)
     parser.add_argument('--match', default='', help='case name contains this text')
     parser.add_argument('--jobs', type=int, default=1, help='parallel correctness checks')
@@ -164,9 +165,12 @@ def main():
         parser.error('jobs, repeat and timeout must be positive')
     if args.jobs > 1 and (args.benchmark or repeat > 1):
         parser.error('repeat timing runs require --jobs 1')
-    hosts = dict(reference=args.reference.resolve(), native=ROOT/'fasmg.exe')
+    hosts = dict(reference=args.reference.resolve())
+    if args.baseline:
+        hosts['baseline'] = args.baseline.resolve()
     if args.candidate:
         hosts['candidate'] = args.candidate.resolve()
+    hosts['native'] = ROOT/'fasmg.exe'
     for exe in hosts.values():
         if not exe.is_file():
             parser.error(f'missing assembler {exe}')
