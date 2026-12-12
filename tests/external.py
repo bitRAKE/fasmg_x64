@@ -1,4 +1,4 @@
-"""Assemble real projects with the Win32 reference, native host and optional comparison builds."""
+"""Compare the two AMD64 hosts on real projects. Include Win32 for correctness."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -91,11 +91,11 @@ def digest(path):
     return sha.hexdigest()
 
 
-def assemble(case, exe, work, timeout):
+def assemble(case, exe, work, timeout, options=()):
     env = dict(os.environ, INCLUDE=os.pathsep.join(map(str, case.includes)))
     # Always give every host the same output name and an empty directory.
     dest = work / case.output
-    args = [exe, '-n', '-e50', '-i', 'define %t 0']
+    args = [exe, *options, '-n', '-e50', '-i', 'define %t 0']
     # gBASIC selects the PE format while including the backend, so
     # __TIME__ must be pinned before loading any project headers.
     for command in ('__TIME__=0', *case.init):
@@ -112,7 +112,7 @@ def assemble(case, exe, work, timeout):
                          stderr=sha256(proc.stderr).hexdigest())
 
 
-def check(case, hosts, repeat, timeout):
+def check(case, hosts, repeat, timeout, options):
     samples = {name: [] for name in hosts}
     row = dict(case=case.name, seconds=samples)
     names = list(hosts)
@@ -123,7 +123,8 @@ def check(case, hosts, repeat, timeout):
             for name in names:
                 try:
                     work.mkdir()
-                    elapsed, fingerprint = assemble(case, hosts[name], work, timeout)
+                    elapsed, fingerprint = assemble(case, hosts[name], work, timeout,
+                                                    options.get(name, ()))
                     samples[name].append(elapsed)
                     if 'expected' not in row:
                         row['expected'] = fingerprint
@@ -150,7 +151,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--git', type=Path, default=ROOT.parent)
     parser.add_argument('--fsprite', type=Path, default=Path(r'C:\_0\gBASIC\001\project\fsprite'))
-    parser.add_argument('--reference', type=Path, default=ROOT/'core/fasmg.exe')
+    parser.add_argument('--reference', type=Path, help='override the default comparison hosts')
+    parser.add_argument('--arena-mib', type=int, help='also test ordinary and large symbol arenas')
     parser.add_argument('--baseline', type=Path, help='earlier native build')
     parser.add_argument('--candidate', type=Path)
     parser.add_argument('--match', default='', help='case name contains this text')
@@ -165,12 +167,25 @@ def main():
         parser.error('jobs, repeat and timeout must be positive')
     if args.jobs > 1 and (args.benchmark or repeat > 1):
         parser.error('repeat timing runs require --jobs 1')
-    hosts = dict(reference=args.reference.resolve())
+    hosts = {}
+    options = {}
+    if args.reference:
+        hosts['reference'] = args.reference.resolve()
+    else:
+        hosts['win32x64'] = ROOT/'fasmg-win32x64.exe'
+        if not args.benchmark:
+            hosts['win32'] = ROOT/'core/fasmg.exe'
     if args.baseline:
         hosts['baseline'] = args.baseline.resolve()
     if args.candidate:
         hosts['candidate'] = args.candidate.resolve()
     hosts['native'] = ROOT/'fasmg.exe'
+    if args.arena_mib is not None:
+        if not 1 <= args.arena_mib <= 4095 or args.jobs != 1:
+            parser.error('--arena-mib requires a size of 1..4095 and --jobs 1')
+        for name, switch in [('ordinary', '-a'), ('large', '-l')]:
+            hosts[name] = hosts['native']
+            options[name] = [f'{switch}{args.arena_mib}']
     for exe in hosts.values():
         if not exe.is_file():
             parser.error(f'missing assembler {exe}')
@@ -184,14 +199,14 @@ def main():
         print('Parallel verification only. Use --benchmark for serial timings.')
     print('Seconds per host in order', *hosts, flush=True)
     with ThreadPoolExecutor(args.jobs) as pool:
-        for row in pool.map(lambda c: check(c, hosts, repeat, args.timeout), cases):
+        for row in pool.map(lambda c: check(c, hosts, repeat, args.timeout, options), cases):
             results.append(row)
             status = row.get('error') or ' '.join(f'{v:.3f}' for v in row['medians'].values())
             print(row['case'], status, flush=True)
     failures = sum('error' in row for row in results)
     if args.report:
         report = dict(hosts={k: digest(v) for k, v in hosts.items()}, jobs=args.jobs,
-                      rounds=repeat, results=results)
+                      rounds=repeat, options=options, results=results)
         args.report.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     print(f'{len(cases)-failures}/{len(cases)} matched')
     return int(bool(failures))

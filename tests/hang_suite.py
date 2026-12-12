@@ -32,6 +32,8 @@ def run(exe, source, work, timeout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('suite', type=Path, help='Path to the hang-suite directory')
+    parser.add_argument('--reference', type=Path, default=ROOT/'fasmg-win32x64.exe',
+                        help='comparison executable (default Win32x64)')
     args = parser.parse_args()
     suite = args.suite.resolve()
     sources = sorted(path for path in suite.glob('*/*.asm')
@@ -44,7 +46,7 @@ def main():
         for source in sources:
             control = source.parent.name == 'positive-control'
             limit = 45 if control else 5
-            ref = run(ROOT / 'core/fasmg.exe', source, Path(folder), limit)
+            ref = run(args.reference.resolve(), source, Path(folder), limit)
             native = run(ROOT / 'fasmg.exe', source, Path(folder), limit)
             match = ref == native and native[0] in (0, 2, 'TIMEOUT')
             if control:
