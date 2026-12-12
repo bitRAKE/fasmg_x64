@@ -571,7 +571,9 @@ check_if_defined_earlier:
 	jmp	invalid_logical_value
     check_expression_end:
 	xor	esi,esi
-	xchg	rsi,[outer_expression]
+	mov	r11,[outer_expression]
+	mov	[outer_expression],rsi
+	mov	rsi,r11
 	test	rsi,rsi
 	jnz	check_expression_element
 	jrcxz	checked_expression_defined

@@ -2767,7 +2767,9 @@ match_block:
 	je	match_with_converted_number
     retract_match:
 	xor	esi,esi
-	xchg	rsi,[stored_position]
+	mov	r11,[stored_position]
+	mov	[stored_position],rsi
+	mov	rsi,r11
 	test	rsi,rsi
 	jz	no_match
 	mov	rbx,[stored_substitution]

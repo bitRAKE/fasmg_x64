@@ -2367,7 +2367,9 @@ calm_match:
 	je	calm_match_with_converted_number
     calm_retract_match:
 	xor	esi,esi
-	xchg	rsi,[stored_position]
+	mov	r11,[stored_position]
+	mov	[stored_position],rsi
+	mov	rsi,r11
 	mov	rcx,[stored_context]
 	mov	[embedded_context],rcx
 	mov	rdi,[stored_pattern]
@@ -3129,7 +3131,9 @@ calm_publish_variable:
 	jz	calm_invalid_identifier
 	cmp	rax,[line_end]
 	jne	calm_invalid_identifier
-	xchg	rbx,[label_leaf]
+	mov	r11,[label_leaf]
+	mov	[label_leaf],rbx
+	mov	rbx,r11
 	call	use_available_value
 	jc	calm_undefined_symbol
 	mov	al,[rdx+ValueDefinition.type]
