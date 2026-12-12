@@ -1,16 +1,17 @@
 # AMD64 core audit
 
-The Windows 11 console port at `3ede5ed` builds on g.l8vn. The reference
-points are upstream `e888130` and the earlier Windows AMD64 host at
-`2d99541` in fasmg_x86. The native source tree assumes single-threaded
+Both Windows AMD64 builds are self-contained in this repository.
+The 64-bit core at `acabad5` and the Win32x64 projection imported in
+`699b214` share the upstream g.l8vn baseline at `e888130`. The native
+source tree assumes single-threaded
 execution on a modern x64 machine with ample memory. The original
 `core/source` is the compact implementation.
 
-The current build includes the workspace fix (`d3280c0`), the wide
+The 64-bit core includes the workspace fix (`d3280c0`), the wide
 integer fix (`ba977f8`), full-width growth checks, ordinary loads and
 stores at every former memory exchange and a new symbol-tree layout.
 See [the implementation](#throughput-changes) and [the comparison
-with the older executables](#current-measurements). Future work includes
+with Win32x64](#win32x64-and-memory-layout). Future work includes
 forcing workspace moves under test and reviewing large tokenizer reserves.
 
 ## Source layout and synchronization
@@ -18,12 +19,22 @@ forcing workspace moves under test and reviewing large tokenizer reserves.
 [The native tree](../source64) contains the AMD64 counterparts of the
 same-named files in [the original tree](../source). The reorganization in
 `6f56756` left the executable byte-identical. Git reports the same tree object
-for `e888130:core/source` and `d3280c0:core/source`.
+for `e888130:core/source` and `d3280c0:core/source`. Since then, only
+`core/source/windows/x64` has been added to the original tree.
+
+[Win32x64](../source/windows/x64/fasmg.asm) is a PE32+ program. It
+uses the original core and [use32on64 macros](../source/linux/x64/selfhost.inc).
+Its fixed base is `0x400000`, its subsystem version is 6.0 and it has
+NX but no ASLR. [system.inc](../source/windows/x64/system.inc) searches
+for memory ranges whose one-past-end address fits in 32 bits. Handles,
+stack addresses and file positions are 64-bit. The host keeps the ANSI
+command-line and path conventions. Its three files and resulting binary
+match the original `2d99541` import. The old checkout is unnecessary.
 
 | Change under review | Where to compare |
 | --- | --- |
 | Language semantics, parsing, arithmetic, CALM | Compare matching `.inc` files in the two trees by routine label. Carry changes across explicitly. |
-| Windows command line, PE layout, system services | Compare [windows](../source64/windows) with `core/source/windows/x64` in fasmg_x86 at `2d99541`. The latter still uses 32-bit core pointers. |
+| Windows command line, PE layout, system services | Compare [windows](../source64/windows) with [Win32x64](../source/windows/x64). The latter still uses 32-bit core pointers. |
 | Version and diagnostics | [version.inc](../source64/version.inc) and [messages.inc](../source64/messages.inc) are independent copies, identical to upstream at this baseline. Update them with the corresponding language changes. |
 | Allocation | The Windows projection implements the heap interface in [system.inc](../source64/windows/system.inc). There is no native dependency on `core/source/malloc.inc`. |
 
@@ -42,7 +53,7 @@ a signed comparison or a length field.
 ```powershell
 git diff e888130 HEAD -- core/source
 git diff --no-index -- core/source/expressions.inc core/source64/expressions.inc
-git -C C:\git\fasmg_x86 diff 2d99541 HEAD -- core/source
+git diff 699b214 HEAD -- core/source/windows/x64
 ```
 
 The middle command normally returns 1 because the files differ.
@@ -127,9 +138,8 @@ not allocate a multi-gigabyte block.
 The Windows allocator accepts at most `0xfffffff0` bytes per request,
 rounds up to 16 and returns the capacity in ECX. Smaller allocations can also fail. Individual value
 lengths, source offsets and area lengths are still dwords. File positions
-and aggregate output offsets are qwords. The high-address probe and the
-sparse-file test exercise different properties. Neither measures a live
-heap exceeding 4 GiB.
+and aggregate output offsets are qwords. The [buffer test](#capacity-and-large-inputs)
+measures simultaneously live data separately from sparse file offsets.
 
 ## AMD64 implementation notes
 
@@ -161,7 +171,7 @@ heap exceeding 4 GiB.
 * The PE requests OS and subsystem 10.0, a console, large-address awareness,
   high-entropy ASLR and NX. The preferred base is `0x140000000`.
   RIP-relative references coexist with absolute qword entries. The PE
-  has 199 DIR64 fixups, six in code and 193 in read-only data. The load
+  has 203 DIR64 fixups, ten in code and 193 in read-only data. The load
   configuration references a writable cookie. There is no exception
   directory or general stack-cookie checking in the private routines.
   Review unwind metadata before exposing this code through a DLL.
@@ -252,6 +262,19 @@ parallel host would need isolated assembly state per worker.
 * `3ede5ed` emits a direct JRCXZ for in-range destinations and keeps
   the flag-preserving trampoline for longer distances. The changes
   use the AMD64 baseline instruction set.
+
+### Long quoted strings
+
+In `acabad5`, [reader.inc](../source64/reader.inc) processes the first
+16 literal bytes with the existing scalar code. It then tests 16 bytes
+at a time for the active quote or a byte below space. Only simple runs
+are copied with MOVDQU. A possible delimiter, escape or control byte
+returns the entire chunk to scalar handling. The last possible vector
+load ends at the NUL terminator. No padding is needed on source text.
+The tokenizer reserve already covers the remaining input and the token
+header. Doubled quotes can only shorten the destination. Tests cover
+both quote styles, all offsets through 96 bytes, embedded high bytes,
+doubled quotes and unterminated strings with six different endings.
 
 ### Symbol lookup and traversal
 
@@ -363,10 +386,10 @@ benchmarks below used the corrected builds.
 
 ## External projects
 
-[tests/external.py](../../tests/external.py) compares the Win32
-`core/fasmg.exe` with the current native host and optional comparison
-builds. The [README](../../README.md#external-projects) gives reproduction
-commands. All native builds compared below contain the wide-integer fix.
+[tests/external.py](../../tests/external.py) uses Win32x64 as the
+performance reference. Correctness runs also include Win32. Both modes
+accept `--reference` to choose a comparison executable explicitly.
+The [README](../../README.md#external-projects) gives reproduction commands.
 
 The runner uses the project's own includes for PSDK, the local fasm2
 headers for the Vulkan and gBASIC projects, and the existing generated
@@ -384,7 +407,7 @@ can change the measurements. Rerun the comparison when those inputs change.
 
 ### Output comparison
 
-All three AMD64 builds matched Win32 on all 59 cases. Each host produced
+Both AMD64 builds matched Win32 on all 59 cases. Each host produced
 67 files totaling 86,466,335 bytes. The names, sizes and SHA-256 hashes
 matched, as did standard output and diagnostics.
 
@@ -399,7 +422,89 @@ matched, as did standard output and diagnostics.
 The fsprite cases cover the assembler targets for `fsprite`, `poses`
 and `states` in `make.cmd`. HTML wrapping is outside the comparison.
 
-### Current measurements
+### Win32x64 and memory layout
+
+On Windows 11 with a Ryzen 9 7945HX, four serial rounds rotated Win32x64,
+the default native host and two 64 MiB initial symbol arenas. The table
+gives median wall seconds, including process startup, allocation, input,
+assembly, output and teardown. Hashing ran outside the timer. All 80
+runs reproduced the Win32x64 files, display output and diagnostics.
+
+| Workload | Win32x64 | Native default | Native `-a64` | Native `-l64` |
+| --- | ---: | ---: | ---: | ---: |
+| PSDK edit_view | 2.125 | 2.382 | 2.206 | 2.187 |
+| vk.fasmg everything | 0.431 | 0.471 | 0.414 | 0.386 |
+| vk.gui studio | 2.364 | 2.671 | 2.425 | 2.765 |
+| vk.game editor | 2.471 | 2.718 | 2.526 | 2.907 |
+| fsprite Vulkan | 2.854 | 2.813 | 3.159 | 2.903 |
+| Sum of unrounded medians | 10.244 | 11.054 | 10.729 | 11.148 |
+
+The native default took 7.9% longer than Win32x64. The ordinary
+64 MiB arena took 2.9% less time than the native default, while large
+pages took 0.8% more. Large pages had the best native median on PSDK
+and vk.fasmg. They trailed the heap on the two larger Vulkan applications.
+Timings varied substantially. For example, studio took 2.308–2.827 s
+with the default allocator and 2.186–2.989 s with large pages.
+
+In a separate run before the literal-copy change (`852ef6b`), the
+totals in the same order were 9.338, 9.681, 9.825 and 9.491 s.
+The ordering of the three native modes changed. Keep the normal
+heap as the default and test arenas on the user's workload. These
+measurements do not isolate a universal advantage for large pages.
+The earlier 7.4% figure used Win32 as the reference.
+
+**Cache alignment experiment.** In a separate three-round comparison
+against `3ede5ed`, the experimental build aligned each tree block's
+first element to 64 bytes and padded Root, Node, Foliage, Leaf and
+ValueDefinition to 64, 320, 64, 64 and 64 bytes. It kept the original
+allocation pointer for release. The five medians totaled 9.434 s with
+padding, 8.988 s with the existing eight-byte alignment and 8.510 s
+on Win32x64. Padding cost 5.0% and slowed every workload. The production
+layout keeps the eight-byte alignment. Selective alignment of a hot
+field would be a separate experiment.
+
+**Arena ownership.** [The Windows projection](../source64/windows/system.inc)
+allocates one zero-filled, nonmoving region for the symbol tree if
+requested. Subsequent overflow uses the existing 64 KiB blocks. The
+region is separate from the HeapFree list and is released by VirtualFree.
+The setting does not change the allocator for output, source text or
+relocatable workspaces. `-a` uses ordinary committed pages, and `-l`
+requires a multiple of GetLargePageMinimum (2 MiB here). Both sizes
+are in MiB.
+
+The large-page path temporarily enables an existing SeLockMemoryPrivilege
+on this process and restores its prior state after the single allocation.
+Failure to acquire large pages yields exit 3 so benchmark reports cannot
+silently include ordinary pages. Large pages consume nonpageable memory
+which is excluded from the Windows working set. The allocation size
+matters when interpreting memory figures. See Microsoft's
+[large-page guidance](https://learn.microsoft.com/en-us/windows/win32/memory/large-page-support)
+and [AdjustTokenPrivileges contract](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-adjusttokenprivileges).
+
+### Capacity and large inputs
+
+[tests/large_buffers.py](../../tests/large_buffers.py) fills the last
+byte after a gap in each 128 MiB virtual area. This materializes the
+gap. It retains all areas, then reads the first, middle and last bytes
+from each one. Output is three bytes per area. Both hosts succeeded
+with 512 MiB. The optional 33-area case retained 4,224 MiB with the
+native core. Win32x64 reached its allocation limit and exited with
+the expected memory diagnostic. This demonstrates aggregate capacity.
+A single buffer still has a dword length. The successful 33-area run
+peaked at 4,230 MiB working set and 6,350 MiB commit, including unused
+growth capacity. It returned the 99 expected marker bytes.
+
+The optional `--large-source` run generates 65,536 literal lines of
+4,096 bytes each. The source includes a small wrapper which samples
+the first and last expanded byte of each MiB of input. The four
+rounds alternate host order, exclude source generation, and include
+file reading and process teardown. Win32x64 took a median 0.439 s
+and native AMD64 took 0.391 s, with peak working sets near 773 and
+742 MiB respectively. The new literal path benefits this workload.
+The sample contains very little symbol processing and does not
+predict the throughput of a large macro library.
+
+### Earlier measurements at `3ede5ed`
 
 Four serial rounds per workload on the Ryzen 9 7945HX running Windows 11
 rotated the hosts through all four positions. The columns show median
@@ -455,21 +560,22 @@ py -3 tests\win64.py
 py -3 tests\hang_suite.py 'C:\git\!bitRAKE\odd_tests\hang-suite'
 ```
 
-The current AMD64 executable is 81,408 bytes, up 512 from the starting
-build. The code section grew from 70,208 to 70,837 bytes. SHA-256
-digests for the native executables follow.
+The two AMD64 executables have distinct image requirements. `build.ps1`
+checks each before accepting a self-build. A temporary copy of the
+tracked files alone reproduced both executables from Win32. Each AMD64
+host also rebuilt the other, with identical results. The native file has 71,811
+bytes in its code section and the Win32x64 file has 67,122.
 
-* `3ede5ed` — `654F5A4BD7B8632DF18445B8A56AC76B198487C4B1F1047F6FC89591891DEB8F`
-* `ba977f8` — `EAA6319A5045D9CCF693821B2285C739EED1EAC4F8F21C2D7C6187B53E8B141F`
-* `0aa869a` — `FEAF8BA36C7CC1E503D50BBC40F83D0B070EA7AE3A23FA57F92FD54983B62E9F`
+| Image | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `fasmg.exe` | 82,944 | `8B610493CC1F047F7C1F12F6323EEB0225001DEECBF5E45BFE6642985F7B5318` |
+| `fasmg-win32x64.exe` | 73,728 | `F7EA44E8CC3462E184E0397AE1602A87FC7FA08C899B19E192131B4D8A3733E4` |
 
-The current build passed the following checks.
-
-* All 19 groups in [win64.py](../../tests/win64.py) passed. They include
-  53 examples, four host builds, 6,150 arithmetic cases, 14 wide
-  integer conversions, 1,266 mantissa cases, namespace collisions,
-  deep recursion, capacity limits, the large-label boundary, Unicode
-  paths and reads across 4 GiB in a sparse file.
+* [win64.py](../../tests/win64.py) passed 22 native groups and 17
+  Win32x64 groups. Both hosts assembled five host sources, the bundled
+  examples, arithmetic and collision tests. The native run included
+  `FASMG_TEST_LARGE_PAGES=1`, exercising the transition from a small
+  initial arena to ordinary heap blocks with 32,000 definitions.
   The instrumented build rejects low heap addresses, requires a rebased
   image above 4 GiB and follows the live addition handler through the
   operator table. It also tests the float converter with dirty scratch
