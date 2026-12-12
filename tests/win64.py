@@ -165,6 +165,22 @@ class WindowsAMD64(unittest.TestCase):
         self.assertEqual(result.stdout, b'done\r\n')
         self.assertEqual((self.work / 'out file.bin').read_bytes(), bytes([5, 37, 42]))
 
+    def test_label_after_workspace_growth(self):
+        # At 4072 the address fits in 4096 bytes, but adding the label
+        # metadata forces a second reserve. Check both sides of that window.
+        for size in [4060, 4068, 4072, 4079, 4080, 4096]:
+            with self.subTest(size=size):
+                src = self.work / 'address.asm'
+                src.write_text(f'org 1 shl ({size}*8)\n'
+                               'item db 42\n'
+                               f'assert item = 1 shl ({size}*8)\n'
+                               'assert sizeof item = 1\n'
+                               'space rw 3\n'
+                               'assert space = item + 1\n'
+                               'assert sizeof space = 2\n')
+                self.run_assembler(src, 'address.bin')
+                self.assertEqual((self.work / 'address.bin').read_bytes(), b'*')
+
     def test_file_and_arenas(self):
         data = bytes(range(256)) * 64
         (self.work / 'input data').write_bytes(data)

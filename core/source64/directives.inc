@@ -4199,6 +4199,8 @@ define_labeled_data:
 	mov	ecx,4+4+8
 	lea	rdx,[assembly_workspace]
 	call	reserve_workspace
+	; RDI follows a moved workspace. Refresh the address record's base too.
+	mov	rsi,[rdx+Workspace.memory_start]
 	mov	edx,[data_unit_length]
 	bsr	eax,edx
 	inc	al
