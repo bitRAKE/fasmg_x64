@@ -592,8 +592,8 @@ create_tree_element:
 	push	rcx rdx rdi
 	mov	ecx,10000h
 	call	malloc_fixed
-	mov	rdx,rax
-	xchg	rdx,[tree_blocks]
+	mov	rdx,[tree_blocks]
+	mov	[tree_blocks],rax
 	mov	[rax],rdx
 	lea	rdi,[rax+8]
 	sub	rcx,8
@@ -639,8 +639,8 @@ store_string:
 	push	rcx
 	mov	ecx,10000h
 	call	malloc_fixed
-	mov	rdx,rax
-	xchg	rdx,[storage_blocks]
+	mov	rdx,[storage_blocks]
+	mov	[storage_blocks],rax
 	mov	[rax],rdx
 	add	rax,8
 	sub	rcx,8
@@ -655,8 +655,8 @@ store_string:
 	mov	rdx,[storage_blocks]
 	test	rdx,rdx
 	jz	long_first_string
-	mov	rcx,rax
-	xchg	rcx,[rdx]
+	mov	rcx,[rdx]
+	mov	[rdx],rax
 	mov	[rax],rcx
     long_string_storage_ready:
 	add	rax,8
@@ -773,7 +773,9 @@ get_available_value:
 	mov	al,[rbx+SymbolTree_Leaf.flags]
 	or	al,SYM_PREDICTED
 	and	al,not SYM_PREDICTED_DEFINED
-	xchg	[rbx+SymbolTree_Leaf.flags],al
+	mov	r11b,[rbx+SymbolTree_Leaf.flags]
+	mov	[rbx+SymbolTree_Leaf.flags],al
+	mov	al,r11b
 	stc
 	retn
     get_variable_value:
@@ -800,8 +802,12 @@ get_available_value:
     retire_outdated_definition:
 	mov	rax,rdx
 	dec	[rdx+ValueDefinition.reference_count]
-	xchg	rdx,[rbx+SymbolTree_Leaf.retired_definition]
-	xchg	rdx,[rax+ValueDefinition.previous]
+	mov	r11,[rbx+SymbolTree_Leaf.retired_definition]
+	mov	[rbx+SymbolTree_Leaf.retired_definition],rdx
+	mov	rdx,r11
+	mov	r11,[rax+ValueDefinition.previous]
+	mov	[rax+ValueDefinition.previous],rdx
+	mov	rdx,r11
 	mov	[rbx+SymbolTree_Leaf.definition],rdx
 	jmp	get_variable_value
 
@@ -901,8 +907,8 @@ update_value_definition:
 	mov	rax,[rdx+ValueDefinition.previous]
 	mov	[rbx+SymbolTree_Leaf.definition],rax
 	dec	[rdx+ValueDefinition.reference_count]
-	mov	rax,rdx
-	xchg	rax,[rbx+SymbolTree_Leaf.retired_definition]
+	mov	rax,[rbx+SymbolTree_Leaf.retired_definition]
+	mov	[rbx+SymbolTree_Leaf.retired_definition],rdx
 	mov	[rdx+ValueDefinition.previous],rax
 create_value_definition:
 ; in:
@@ -924,7 +930,9 @@ create_value_definition:
 	mov	rdx,[rbx+SymbolTree_Leaf.retired_definition]
       retire_previous_values:
 	dec	[rax+ValueDefinition.reference_count]
-	xchg	rdx,[rax+ValueDefinition.previous]
+	mov	r11,[rax+ValueDefinition.previous]
+	mov	[rax+ValueDefinition.previous],rdx
+	mov	rdx,r11
 	xchg	rax,rdx
 	test	rax,rax
 	jz	previous_values_retired
@@ -932,7 +940,9 @@ create_value_definition:
 	jz	retire_previous_values
     previous_values_retired:
 	mov	[rbx+SymbolTree_Leaf.definition],rdx
-	xchg	rax,[rdx+ValueDefinition.previous]
+	mov	r11,[rdx+ValueDefinition.previous]
+	mov	[rdx+ValueDefinition.previous],rax
+	mov	rax,r11
 	mov	[rbx+SymbolTree_Leaf.retired_definition],rax
 	inc	[rdx+ValueDefinition.reference_count]
 	cmp	[rdx+ValueDefinition.reference_count],1
@@ -947,18 +957,21 @@ create_value_definition:
 	jne	reset_current_link_value
 	or	[next_pass_needed],1
       reset_current_link_value:
-	xor	eax,eax
-	xchg	rax,[rbx+SymbolTree_Leaf.definition]
+	xor	r11d,r11d
+	mov	rax,[rbx+SymbolTree_Leaf.definition]
+	mov	[rbx+SymbolTree_Leaf.definition],r11
 	dec	[rax+ValueDefinition.reference_count]
 	jnz	reset_previous_link_value
 	test	[rax+ValueDefinition.flags],VAL_DETACHED
 	jz	reset_previous_link_value
 	mov	rcx,rax
-	xchg	rax,[retired_definition]
+	mov	rax,[retired_definition]
+	mov	[retired_definition],rcx
 	mov	[rcx+ValueDefinition.previous],rax
       reset_previous_link_value:
-	xor	eax,eax
-	xchg	rax,[rbx+SymbolTree_Leaf.retired_definition]
+	xor	r11d,r11d
+	mov	rax,[rbx+SymbolTree_Leaf.retired_definition]
+	mov	[rbx+SymbolTree_Leaf.retired_definition],r11
 	test	rax,rax
 	jz	add_value_definition
 	dec	[rax+ValueDefinition.reference_count]
@@ -966,7 +979,8 @@ create_value_definition:
 	test	[rax+ValueDefinition.flags],VAL_DETACHED
 	jz	add_value_definition
 	mov	rcx,rax
-	xchg	rax,[retired_definition]
+	mov	rax,[retired_definition]
+	mov	[retired_definition],rcx
 	mov	[rcx+ValueDefinition.previous],rax
 	jmp	add_value_definition
     constant_redefined:
@@ -1007,22 +1021,25 @@ create_value_definition:
     new_value_definition:
 	mov	ecx,sizeof.ValueDefinition
 	call	create_tree_element
-	mov	rcx,rax
-	xchg	rcx,[value_definition_chain]
+	mov	rcx,[value_definition_chain]
+	mov	[value_definition_chain],rax
 	mov	[rax+ValueDefinition.interlink],rcx
 	assert	VALTYPE_RESERVED = 0
 	inc	[rax+ValueDefinition.reference_count]
     adopt_value_definition:
 	mov	rdx,rax
-	xchg	rax,[rbx+SymbolTree_Leaf.definition]
+	mov	rax,[rbx+SymbolTree_Leaf.definition]
+	mov	[rbx+SymbolTree_Leaf.definition],rdx
 	mov	[rdx+ValueDefinition.previous],rax
 	test	[rbx+SymbolTree_Leaf.flags],SYM_VARIABLE
 	jnz	reset_value_type
 	test	rax,rax
 	jz	value_definition_ready
-	mov	rcx,rax
-	xchg	rcx,[rbx+SymbolTree_Leaf.retired_definition]
-	xchg	rcx,[rax+ValueDefinition.previous]
+	mov	rcx,[rbx+SymbolTree_Leaf.retired_definition]
+	mov	[rbx+SymbolTree_Leaf.retired_definition],rax
+	mov	r11,[rax+ValueDefinition.previous]
+	mov	[rax+ValueDefinition.previous],rcx
+	mov	rcx,r11
 	mov	[rdx+ValueDefinition.previous],rcx
        ; test	 ecx,ecx
        ; jnz	 internal_error
@@ -1042,8 +1059,9 @@ create_value_definition:
 	cmp	[rdx+ValueDefinition.block_length],0
 	je	reallocate_for_duplicate
 	push	rcx
-	xor	eax,eax
-	xchg	rax,[rdx+ValueDefinition.value]
+	xor	r11d,r11d
+	mov	rax,[rdx+ValueDefinition.value]
+	mov	[rdx+ValueDefinition.value],r11
 	call	mfree
 	pop	rcx
     reallocate_for_duplicate:
@@ -1181,8 +1199,9 @@ assign_value:
 	push	rcx
 	cmp	[rdx+ValueDefinition.block_length],0
 	je	new_value
-	xor	eax,eax
-	xchg	rax,[rdx+ValueDefinition.value]
+	xor	r11d,r11d
+	mov	rax,[rdx+ValueDefinition.value]
+	mov	[rdx+ValueDefinition.value],r11
 	call	mfree
     new_value:
 	pop	rcx
@@ -1203,7 +1222,9 @@ assign_value:
     value_written:
 	retn
     write_plain_value:
-	xchg	rsi,[rdx+ValueDefinition.value]
+	mov	r11,[rdx+ValueDefinition.value]
+	mov	[rdx+ValueDefinition.value],rsi
+	mov	rsi,r11
 	cmp	[rdx+ValueDefinition.block_length],0
 	je	value_written
 	and	[rdx+ValueDefinition.block_length],0
@@ -1249,8 +1270,8 @@ assign_value:
 	or	[next_pass_needed],1
 	retn
     update_plain_value:
-	mov	rax,rsi
-	xchg	rax,[rdx+ValueDefinition.value]
+	mov	rax,[rdx+ValueDefinition.value]
+	mov	[rdx+ValueDefinition.value],rsi
 	cmp	rax,rsi
 	jne	changed_value_updated
 	retn
@@ -1313,8 +1334,11 @@ update_value_link:
 	dec	[rax+ValueDefinition.reference_count]
 	or	[rax+ValueDefinition.flags],VAL_DETACHED
 	mov	rcx,rax
-	xchg	rax,[retired_definition]
-	xchg	rax,[rcx+ValueDefinition.previous]
+	mov	rax,[retired_definition]
+	mov	[retired_definition],rcx
+	mov	r11,[rcx+ValueDefinition.previous]
+	mov	[rcx+ValueDefinition.previous],rax
+	mov	rax,r11
 	jmp	detach_and_retire_values
       values_detached:
 	mov	[rbx+SymbolTree_Leaf.definition],rax
@@ -1324,8 +1348,11 @@ update_value_link:
 	jz	retired_values_detached
 	or	[rax+ValueDefinition.flags],VAL_DETACHED
 	mov	rcx,rax
-	xchg	rax,[retired_definition]
-	xchg	rax,[rcx+ValueDefinition.previous]
+	mov	rax,[retired_definition]
+	mov	[retired_definition],rcx
+	mov	r11,[rcx+ValueDefinition.previous]
+	mov	[rcx+ValueDefinition.previous],rax
+	mov	rax,r11
 	jmp	detach_retired_values
       retired_values_detached:
 	mov	[rbx+SymbolTree_Leaf.retired_definition],rax
@@ -1341,8 +1368,12 @@ update_value_link:
        ; jne	 internal_error
 	mov	rax,rdx
 	inc	[rax+ValueDefinition.reference_count]
-	xchg	rax,[rbx+SymbolTree_Leaf.definition]
-	xchg	rax,[rbx+SymbolTree_Leaf.retired_definition]
+	mov	r11,[rbx+SymbolTree_Leaf.definition]
+	mov	[rbx+SymbolTree_Leaf.definition],rax
+	mov	rax,r11
+	mov	r11,[rbx+SymbolTree_Leaf.retired_definition]
+	mov	[rbx+SymbolTree_Leaf.retired_definition],rax
+	mov	rax,r11
 	test	rax,rax
 	jz	link_updated
 	dec	[rax+ValueDefinition.reference_count]
@@ -1350,7 +1381,8 @@ update_value_link:
 	test	[rax+ValueDefinition.flags],VAL_DETACHED
 	jz	link_updated
 	mov	rcx,rax
-	xchg	rax,[retired_definition]
+	mov	rax,[retired_definition]
+	mov	[retired_definition],rcx
 	mov	[rcx+ValueDefinition.previous],rax
       link_updated:
 	retn

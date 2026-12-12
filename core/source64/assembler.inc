@@ -283,7 +283,8 @@ assembly_init:
 	mov	ecx,sizeof.ValueDefinition
 	call	create_tree_element
 	mov	rdx,rax
-	xchg	[rbx],rax
+	mov	rax,[rbx]
+	mov	[rbx],rdx
 	mov	[rdx+ValueDefinition.previous],rax
 	inc	[rdx+ValueDefinition.reference_count]
 	lodsb
@@ -339,7 +340,8 @@ assembly_init:
 	mov	ecx,sizeof.ValueDefinition
 	call	create_tree_element
 	mov	rdx,rax
-	xchg	[rbx+SymbolTree_Leaf.definition],rax
+	mov	rax,[rbx+SymbolTree_Leaf.definition]
+	mov	[rbx+SymbolTree_Leaf.definition],rdx
 	mov	[rdx+ValueDefinition.previous],rax
 	inc	[rdx+ValueDefinition.reference_count]
 	lodsb
@@ -617,7 +619,9 @@ assembly_line:
 	dec	rcx
 	imul	ecx,sizeof.SourceEntry
 	lea	rbx,[rbx+sizeof.SourceContext+rcx]
-	xchg	eax,[rbx+SourceEntry.number_of_attached_lines]
+	mov	r11d,[rbx+SourceEntry.number_of_attached_lines]
+	mov	[rbx+SourceEntry.number_of_attached_lines],eax
+	mov	eax,r11d
 	inc	rax
 	add	[rbx+SourceEntry.line_number],eax
 	cmp	[rbx+SourceEntry.type],SOURCE_CALM
@@ -1144,8 +1148,9 @@ instruction_assembled:
 	call	register_delayed_error
 	jmp	signal_unclosed_blocks
     unclosed_blocks_signalled:
-	xor	eax,eax
-	xchg	rax,[current_area]
+	xor	r11d,r11d
+	mov	rax,[current_area]
+	mov	[current_area],r11
 	dec	[rax+ValueDefinition.reference_count]
 	mov	al,[next_pass_needed]
 	sub	al,1
@@ -1224,8 +1229,9 @@ reserve_workspace:
 	retn
     reestablish_workspace:
 	push	rdx rcx
-	xor	eax,eax
-	xchg	rax,[rdx+Workspace.memory_start]
+	xor	r11d,r11d
+	mov	rax,[rdx+Workspace.memory_start]
+	mov	[rdx+Workspace.memory_start],r11
 	call	mfree
 	pop	rcx
 	call	malloc_growable
@@ -3033,8 +3039,9 @@ get_literal:
 	jnz	reject_float_digit
 	inc	[decimal_places]
 	push	rsi rcx
-	xor	ecx,ecx
-	xchg	ecx,[zero_digits]
+	xor	r11d,r11d
+	mov	ecx,[zero_digits]
+	mov	[zero_digits],r11d
 	call	convert_decimal_digit
 	pop	rcx rsi
 	and	[waiting_for_digit],0
@@ -3137,8 +3144,8 @@ get_literal:
 	jne	get_exponent_digit
 	jmp	get_float_digit
     get_literal_exponent:
-	mov	al,1
-	xchg	al,[literal_exponent_sign]
+	mov	al,[literal_exponent_sign]
+	mov	[literal_exponent_sign],1
 	test	al,al
 	jnz	reject_exponent_digit
 	or	[waiting_for_digit],1

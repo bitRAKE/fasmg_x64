@@ -156,8 +156,8 @@ put_into_map:
 	push	rcx rdx
 	mov	ecx,1000h
 	call	malloc_fixed
-	mov	rdx,rax
-	xchg	[rbx+Map.linked_blocks],rdx
+	mov	rdx,[rbx+Map.linked_blocks]
+	mov	[rbx+Map.linked_blocks],rax
 	mov	[rax],rdx
 	add	rax,10h
 	mov	[rbx+Map.free_space],rax

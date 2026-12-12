@@ -194,7 +194,8 @@ define_calm_instruction:
 	inc	rsi
     calm_default_value_ready:
 	mov	rdx,rdi
-	xchg	rdi,[calm_literals_cursor]
+	mov	rdi,[calm_literals_cursor]
+	mov	[calm_literals_cursor],rdx
 	mov	rax,rdi
 	sub	rdx,rdi
 	sub	rax,[calm_literals_buffer.memory_start]
@@ -497,7 +498,8 @@ alm_jump:
 	add	rdi,sizeof.UnresolvedJump
 	call	clone_source_context
 	mov	rcx,rdi
-	xchg	rdi,[calm_auxiliary_cursor]
+	mov	rdi,[calm_auxiliary_cursor]
+	mov	[calm_auxiliary_cursor],rcx
 	sub	rcx,rdi
 	mov	[rdi+UnresolvedJump.entry_length],ecx
 	pop	rsi
@@ -880,7 +882,9 @@ alm_arrange:
 	cmp	[rdx+ValueDefinition.type],VALTYPE_NATIVE_MATCHER
 	jne	error_in_parsed_pattern
 	mov	rax,[rdx+ValueDefinition.value]
-	xchg	[rdi-8],rax
+	mov	r11,[rdi-8]
+	mov	[rdi-8],rax
+	mov	rax,r11
 	test	rax,rax
 	jz	parse_pattern
     error_in_parsed_pattern:
@@ -960,7 +964,9 @@ alm_match:
 	mov	[calm_literals_cursor],rdi
 	mov	[breakpoint_token],','
 	call	parse_pattern
-	xchg	rdi,[calm_literals_cursor]
+	mov	r11,[calm_literals_cursor]
+	mov	[calm_literals_cursor],rdi
+	mov	rdi,r11
 	mov	[pattern_start],rdi
 	cmp	rsi,[line_end]
 	je	missing_argument
@@ -1050,7 +1056,8 @@ alm_compute:
 	pop	rsi
 	jc	no_computable_expression
 	mov	rcx,rdi
-	xchg	rdi,[calm_code_cursor]
+	mov	rdi,[calm_code_cursor]
+	mov	[calm_code_cursor],rcx
 	sub	rcx,rdi
 	mov	[rdi-4],ecx
       ; clc
@@ -1113,8 +1120,9 @@ alm_compute:
 	cmp	ecx,1
 	jne	convert_irreducible_expression
 	push	rdi
-	xor	eax,eax
-	xchg	eax,[rbx]
+	xor	r11d,r11d
+	mov	eax,[rbx]
+	mov	[rbx],r11d
 	push	rax
 	mov	rdi,[calculation_workspace.memory_start]
 	call	calculate_parsed_expression
@@ -1280,7 +1288,8 @@ alm_check:
 	cmp	rsi,rax
 	jb	convert_argument_sequences
 	mov	rcx,rdi
-	xchg	rdi,[calm_code_cursor]
+	mov	rdi,[calm_code_cursor]
+	mov	[calm_code_cursor],rcx
 	sub	rcx,rdi
 	mov	[rdi-4],ecx
 	mov	rsi,[calm_source_pointer]
@@ -1400,7 +1409,9 @@ alm_publish:
 	cmp	al,':'
 	jne	get_value_variable
 	lea	rax,[calm_publish_constant]
-	xchg	[value],rax
+	mov	r11,[value]
+	mov	[value],rax
+	mov	rax,r11
 	lea	r10,[calm_publish_variable]
 	cmp	rax,r10
 	jne	invalid_argument
@@ -1849,7 +1860,9 @@ launch_calm:
 	or	al,[rsi+CompiledMacroArgument.contextless]
 	mov	[contextless_processing],al
 	mov	rax,[rsi+sizeof.CompiledMacroArgument]
-	xchg	rsi,[calm_source_pointer]
+	mov	r11,[calm_source_pointer]
+	mov	[calm_source_pointer],rsi
+	mov	rsi,r11
 	inc	rax
 	jz	get_calm_greedy_argument
 	call	extract_argument_value
@@ -1858,7 +1871,9 @@ launch_calm:
 	xor	edx,edx
 	call	extract_piece_of_line
     calm_argument_value_cut:
-	xchg	rsi,[calm_source_pointer]
+	mov	r11,[calm_source_pointer]
+	mov	[calm_source_pointer],rsi
+	mov	rsi,r11
 	mov	rbx,[rsi+CompiledMacroArgument.symbol_leaf]
 	call	update_value_definition
 	test	rdx,rdx
@@ -1888,14 +1903,18 @@ launch_calm:
 	inc	rax
 	cmp	rax,1
 	jbe	calm_arguments_defined
-	xchg	rsi,[calm_source_pointer]
+	mov	r11,[calm_source_pointer]
+	mov	[calm_source_pointer],rsi
+	mov	rsi,r11
 	call	move_to_next_symbol
 	jc	calm_next_argument
 	cmp	al,','
 	jne	invalid_argument
 	inc	rsi
     calm_next_argument:
-	xchg	rsi,[calm_source_pointer]
+	mov	r11,[calm_source_pointer]
+	mov	[calm_source_pointer],rsi
+	mov	rsi,r11
 	jmp	get_calm_argument
     calm_arguments_defined:
 	add	rsi,8
@@ -2366,10 +2385,9 @@ calm_match:
 	cmp	ax,301Ah
 	je	calm_match_with_converted_number
     calm_retract_match:
-	xor	esi,esi
-	mov	r11,[stored_position]
-	mov	[stored_position],rsi
-	mov	rsi,r11
+	xor	r11d,r11d
+	mov	rsi,[stored_position]
+	mov	[stored_position],r11
 	mov	rcx,[stored_context]
 	mov	[embedded_context],rcx
 	mov	rdi,[stored_pattern]
@@ -2744,8 +2762,9 @@ match_expression:
 	cmp	[rdx+ValueDefinition.type],VALTYPE_NATIVE_COMPARATOR
 	je	stop_expression_matching
     match_operation_argument:
-	xor	al,al
-	xchg	al,[operation_argument_expected]
+	xor	r11d,r11d
+	mov	al,[operation_argument_expected]
+	mov	[operation_argument_expected],r11b
 	test	al,al
 	jz	stop_expression_matching
 	jmp	continue_expression_matching
@@ -2997,8 +3016,8 @@ calm_transform:
 	call	reserve_workspace
 	test	rbx,rbx
 	jz	symbol_transformed
-	mov	al,1
-	xchg	al,[hidden_context]
+	mov	al,[hidden_context]
+	mov	[hidden_context],1
 	test	al,al
 	jnz	reset_hidden_context
 	cmp	[line_context],0
@@ -3017,14 +3036,16 @@ calm_transform:
 	jmp	transform_symbolic_value
     untransformed_literal:
 	mov	rcx,rsi
-	xchg	rsi,[line_start]
+	mov	rsi,[line_start]
+	mov	[line_start],rcx
 	sub	rcx,rsi
 	mov	rbx,rcx
 	add	rcx,1+sizeof.RecognitionContext
 	lea	rdx,[assembly_workspace]
 	call	reserve_workspace
-	xor	al,al
-	xchg	al,[hidden_context]
+	xor	r11d,r11d
+	mov	al,[hidden_context]
+	mov	[hidden_context],r11b
 	test	al,al
 	jz	copy_untransformed_literal
 	mov	rdx,[line_context]
@@ -3243,7 +3264,9 @@ calm_emit:
 	push	rdi
 	mov	ecx,[data_unit_length]
 	call	initialize_output
-	xchg	rdi,[rsp]
+	mov	r11,[rsp]
+	mov	[rsp],rdi
+	mov	rdi,r11
 	call	get_calculated_constant_value
 	pop	rdi
 	cmp	al,EXPR_FLOAT
@@ -3558,8 +3581,9 @@ calm_call:
 	jne	calm_call_invalid
 	call	create_source_entry
 	jc	calm_call_exceeded_stack_limit
-	xor	eax,eax
-	xchg	eax,[calm_instruction_number]
+	xor	r11d,r11d
+	mov	eax,[calm_instruction_number]
+	mov	[calm_instruction_number],r11d
 	mov	[rbx-sizeof.SourceEntry+SourceEntry.line_number],eax
 	mov	rax,[parameter_namespace]
 	mov	[rbx+SourceEntry.local_namespace],rax

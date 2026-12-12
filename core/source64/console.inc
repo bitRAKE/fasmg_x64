@@ -376,7 +376,9 @@ show_symbol_name:
 	cmp	rbx,rdi
 	jae	show_composed_name
 	mov	al,[rbx]
-	xchg	al,[rdi]
+	mov	r11b,[rdi]
+	mov	[rdi],al
+	mov	al,r11b
 	mov	[rbx],al
 	inc	rbx
 	jmp	reverse_composed_name

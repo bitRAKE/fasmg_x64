@@ -264,7 +264,9 @@ unnormalize_float:
     far_mantissa_collected:
 	mov	ebx,[rsi+FloatData.mantissa+(rdx-1)*4]
 	shrd	eax,ebx,cl
-	xchg	eax,[mantissa_tail]
+	mov	r11d,[mantissa_tail]
+	mov	[mantissa_tail],eax
+	mov	eax,r11d
 	test	eax,eax
 	setnz	al
 	and	eax,1
@@ -298,7 +300,9 @@ unnormalize_float:
 	xor	eax,eax
     only_mantissa_tail:
 	shr	eax,cl
-	xchg	eax,[mantissa_tail]
+	mov	r11d,[mantissa_tail]
+	mov	[mantissa_tail],eax
+	mov	eax,r11d
 	test	eax,eax
 	setnz	al
 	and	eax,1
@@ -372,7 +376,9 @@ add_floats:
 	jge	significant_mantissa_selected
 	xchg	rsi,rbx
 	mov	al,[first_sign]
-	xchg	al,[second_sign]
+	mov	r11b,[second_sign]
+	mov	[second_sign],al
+	mov	al,r11b
 	mov	[first_sign],al
     significant_mantissa_selected:
 	push	rdi
@@ -433,7 +439,9 @@ add_floats:
     switch_mantissa_sources:
 	xchg	rsi,rbx
 	mov	al,[first_sign]
-	xchg	al,[second_sign]
+	mov	r11b,[second_sign]
+	mov	[second_sign],al
+	mov	al,r11b
 	mov	[first_sign],al
 	clc
 	jmp	mantissa_subtraction_ready
@@ -558,13 +566,20 @@ multiply_floats:
 	jb	multiply_low_segments
 	dec	edi
 	xchg	ecx,edi
-	xor	eax,eax
-	xchg	eax,[accumulator+8]
-	xchg	eax,[accumulator+4]
-	xchg	eax,[accumulator]
+	xor	r11d,r11d
+	mov	eax,[accumulator+8]
+	mov	[accumulator+8],r11d
+	mov	r11d,[accumulator+4]
+	mov	[accumulator+4],eax
+	mov	eax,r11d
+	mov	r11d,[accumulator]
+	mov	[accumulator],eax
+	mov	eax,r11d
 	cmp	edi,0
 	jge	multiply_low_segments
-	xchg	eax,[mantissa_tail]
+	mov	r11d,[mantissa_tail]
+	mov	[mantissa_tail],eax
+	mov	eax,r11d
 	test	eax,eax
 	setnz	al
 	and	eax,1
@@ -583,10 +598,15 @@ multiply_floats:
 	jge	multiply_high_segments
 	inc	ecx
 	xchg	ecx,edi
-	xor	eax,eax
-	xchg	eax,[accumulator+8]
-	xchg	eax,[accumulator+4]
-	xchg	eax,[accumulator]
+	xor	r11d,r11d
+	mov	eax,[accumulator+8]
+	mov	[accumulator+8],r11d
+	mov	r11d,[accumulator+4]
+	mov	[accumulator+4],eax
+	mov	eax,r11d
+	mov	r11d,[accumulator]
+	mov	[accumulator],eax
+	mov	eax,r11d
 	mov	rdx,[rsp]
 	mov	[rdx+FloatData.mantissa+rcx*4],eax
 	sub	ecx,2

@@ -423,8 +423,8 @@ read_file_data:
 	call	malloc_fixed
 	mov	rbx,rax
 	mov	rax,[file_cache_pointer]
-	mov	rdx,rbx
-	xchg	rdx,[rax]
+	mov	rdx,[rax]
+	mov	[rax],rbx
 	mov	[rbx+FileCache.next],rdx
 	pop	r10
 	mov	[rbx+FileCache.length],r10d

@@ -824,8 +824,9 @@ get_area_value:
 get_component:
 ; same as get_processed_value
 ; note: after any expression evaluation functions have been used, only this function should be used to retrieve components of line
-	xor	al,al
-	xchg	al,[current_component]
+	xor	r11d,r11d
+	mov	al,[current_component]
+	mov	[current_component],r11b
 	test	al,al
 	jz	get_processed_value
     get_component_data:
@@ -1340,7 +1341,9 @@ calculate_parsed_expression:
 	mov	[rdi],ebx
 	add	rax,rdi
 	sub	rax,[value_workspace.memory_start]
-	xchg	rax,[value_position]
+	mov	r11,[value_position]
+	mov	[value_position],rax
+	mov	rax,r11
 	mov	rdi,rsi
 	mov	[rdi+ExpressionTerm.attributes],EXPR_NUMBER + EXPRF_VALUE_IN_WORKSPACE
 	mov	[rdi+ExpressionTerm.value],rax
@@ -1497,7 +1500,9 @@ calculate_parsed_expression:
 	stosd
 	add	rcx,rdi
 	sub	rcx,[value_workspace.memory_start]
-	xchg	rcx,[value_position]
+	mov	r11,[value_position]
+	mov	[value_position],rcx
+	mov	rcx,r11
 	mov	rdi,rsi
 	mov	[rdi+ExpressionTerm.attributes],EXPR_NUMBER + EXPRF_VALUE_IN_WORKSPACE
 	mov	[rdi+ExpressionTerm.value],rcx
@@ -1557,7 +1562,9 @@ calculate_parsed_expression:
 	rep	movsb
 	mov	rax,rdi
 	sub	rax,[value_workspace.memory_start]
-	xchg	rax,[value_position]
+	mov	r11,[value_position]
+	mov	[value_position],rax
+	mov	rax,r11
 	pop	rdi
 	mov	[rdi+ExpressionTerm.attributes],EXPR_STRING + EXPRF_VALUE_IN_WORKSPACE
 	mov	[rdi+ExpressionTerm.value],rax
@@ -1760,7 +1767,9 @@ calculate_neg:
 	rep	movsd
 	mov	rax,rdi
 	sub	rax,[value_workspace.memory_start]
-	xchg	rax,[value_position]
+	mov	r11,[value_position]
+	mov	[value_position],rax
+	mov	rax,r11
 	sub	rdi,sizeof.FloatData
 	xchg	rdi,rbx
 	mov	[rdi+ExpressionTerm.value],rax
@@ -2428,7 +2437,9 @@ calculate_bappend:
 	rep	movsb
 	mov	rdx,[value_workspace.memory_start]
 	sub	rdi,rdx
-	xchg	[value_position],rdi
+	mov	r11,[value_position]
+	mov	[value_position],rdi
+	mov	rdi,r11
 	add	rdi,rdx
 	add	[rdi],eax
 	mov	rsi,[source_term]
@@ -2647,9 +2658,13 @@ get_numeric_term_value:
 	add	rdi,[value_workspace.memory_start]
       pointer_for_unsigned_value_ready:
 	mov	eax,EXPR_NUMBER + EXPRF_VALUE_IN_WORKSPACE
-	xchg	eax,[rsi+ExpressionTerm.attributes]
+	mov	r11d,[rsi+ExpressionTerm.attributes]
+	mov	[rsi+ExpressionTerm.attributes],eax
+	mov	eax,r11d
 	mov	rdx,[value_position]
-	xchg	rdx,[rsi+ExpressionTerm.value]
+	mov	r11,[rsi+ExpressionTerm.value]
+	mov	[rsi+ExpressionTerm.value],rdx
+	mov	rdx,r11
 	mov	rsi,rdx
 	test	eax,EXPRF_VALUE_IN_WORKSPACE
 	jz	make_unsigned_value
@@ -2725,7 +2740,9 @@ get_float_term_value:
 	mov	rsi,rdx
 	lea	rax,[rbx+sizeof.FloatData]
 	sub	rax,[value_workspace.memory_start]
-	xchg	rax,[value_position]
+	mov	r11,[value_position]
+	mov	[value_position],rax
+	mov	rax,r11
 	mov	[rdi+ExpressionTerm.value],rax
 	mov	[rdi+ExpressionTerm.attributes],EXPR_FLOAT + EXPRF_VALUE_IN_WORKSPACE
 	push	rdi
@@ -3110,7 +3127,9 @@ multiply_term_values:
 	mov	rdi,[free_temporary_terms]
 	add	[free_temporary_terms],6*sizeof.ExpressionTerm
 	mov	eax,EXPR_NUMBER + EXPRF_VALUE_IN_WORKSPACE
-	xchg	rdx,[value_position]
+	mov	r11,[value_position]
+	mov	[value_position],rdx
+	mov	rdx,r11
 	push	rdx
 	mov	rsi,[value_workspace.memory_start]
 	mov	ecx,4
@@ -3417,8 +3436,12 @@ divide_term_values:
       quotient_ready:
 	mov	rsi,[long_divisor_term]
 	mov	rdi,[long_dividend_term]
-	xchg	eax,[rdi+ExpressionTerm.attributes]
-	xchg	rdx,[rdi+ExpressionTerm.value]
+	mov	r11d,[rdi+ExpressionTerm.attributes]
+	mov	[rdi+ExpressionTerm.attributes],eax
+	mov	eax,r11d
+	mov	r11,[rdi+ExpressionTerm.value]
+	mov	[rdi+ExpressionTerm.value],rdx
+	mov	rdx,r11
 	mov	[rsi+ExpressionTerm.attributes],eax
 	mov	[rsi+ExpressionTerm.value],rdx
 	jmp	test_remainder
@@ -3428,8 +3451,12 @@ divide_term_values:
 	call	subtract_term_values
 	mov	eax,EXPR_NUMBER
 	lea	rdx,[singular_value]
-	xchg	eax,[rdi+ExpressionTerm.attributes]
-	xchg	rdx,[rdi+ExpressionTerm.value]
+	mov	r11d,[rdi+ExpressionTerm.attributes]
+	mov	[rdi+ExpressionTerm.attributes],eax
+	mov	eax,r11d
+	mov	r11,[rdi+ExpressionTerm.value]
+	mov	[rdi+ExpressionTerm.value],rdx
+	mov	rdx,r11
 	mov	[rsi+ExpressionTerm.attributes],eax
 	mov	[rsi+ExpressionTerm.value],rdx
     accomodate_quotient:

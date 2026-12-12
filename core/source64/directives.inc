@@ -110,7 +110,8 @@ add_directive_block:
 	add	rcx,rax
 	mov	[directives_stack_end],rcx
 	mov	rdi,rax
-	xchg	rax,[directives_stack_base]
+	mov	rax,[directives_stack_base]
+	mov	[directives_stack_base],rdi
 	sub	rdi,rax
 	add	rdi,[directives_stack]
 	mov	[directives_stack],rdi
@@ -235,8 +236,9 @@ add_block_parameter:
 	push	rcx
 	cmp	[rdx+ValueDefinition.block_length],0
 	je	allocate_memory_for_parameter
-	xor	eax,eax
-	xchg	rax,[rdx+ValueDefinition.value]
+	xor	r11d,r11d
+	mov	rax,[rdx+ValueDefinition.value]
+	mov	[rdx+ValueDefinition.value],r11
 	call	mfree
     allocate_memory_for_parameter:
 	pop	rcx
@@ -255,8 +257,8 @@ add_block_parameter:
 	mov	[rcx+BlockParameter.symbol],rbx
 	mov	[rcx+BlockParameter.definition],rdx
 	inc	[rdx+ValueDefinition.reference_count]
-	mov	rax,rcx
-	xchg	rax,[rdi+DirectiveBlock.parameter]
+	mov	rax,[rdi+DirectiveBlock.parameter]
+	mov	[rdi+DirectiveBlock.parameter],rcx
 	mov	[rcx+BlockParameter.next],rax
 	retn
 
@@ -539,7 +541,9 @@ set_base_address:
     begin_new_output_area:
 	call	create_output_area
 	inc	[rdx+ValueDefinition.reference_count]
-	xchg	rdx,[current_area]
+	mov	r11,[current_area]
+	mov	[current_area],rdx
+	mov	rdx,r11
 	dec	[rdx+ValueDefinition.reference_count]
        ; jz	 internal_error
 	pop	rsi
@@ -557,7 +561,9 @@ begin_new_section:
 	call	create_output_area
 	mov	rax,rdx
 	inc	[rax+ValueDefinition.reference_count]
-	xchg	rax,[current_area]
+	mov	r11,[current_area]
+	mov	[current_area],rax
+	mov	rax,r11
 	dec	[rax+ValueDefinition.reference_count]
        ; jz	 internal_error
 	pop	rsi
@@ -873,7 +879,8 @@ define_symbolic_variable:
 	mov	[symbol_start],rax
     copy_symbol:
 	mov	rbx,rsi
-	xchg	[previous_symbol_end],rsi
+	mov	rsi,[previous_symbol_end]
+	mov	[previous_symbol_end],rbx
 	test	rsi,rsi
 	jz	copy_symbol_with_recognition_context
 	mov	rcx,rbx
@@ -1188,12 +1195,14 @@ end_virtual_block:
 	mov	al,[rdi-sizeof.VirtualBlockData+VirtualBlockData.shift_tracking]
 	mov	[shift_tracking],al
 	mov	rdx,[rdi-sizeof.VirtualBlockData+VirtualBlockData.outer_area]
-	xchg	rdx,[current_area]
+	mov	r11,[current_area]
+	mov	[current_area],rdx
+	mov	rdx,r11
 	and	[rdx+ValueDefinition.flags],not VAL_IN_USE
 	dec	[rdx+ValueDefinition.reference_count]
 	jnz	close_virtual_block
-	mov	rax,rdx
-	xchg	rax,[retired_definition]
+	mov	rax,[retired_definition]
+	mov	[retired_definition],rdx
 	mov	[rdx+ValueDefinition.previous],rax
     close_virtual_block:
 	call	close_directive_block
@@ -1340,8 +1349,8 @@ include_source:
 	call	reserve_workspace
 	mov	rcx,rbx
 	rep	movsb
-	mov	rdx,rdi
-	xchg	rdx,[local_path]
+	mov	rdx,[local_path]
+	mov	[local_path],rdi
 	lea	rsi,[rdx+4]
 	mov	ecx,[rdx]
 	mov	rbx,rdi
@@ -1698,8 +1707,9 @@ repeated_block:
 	mov	rcx,[parameter_namespace]
 	mov	[rcx+SymbolTree_Root.parameters],SPECPARM_COUNTER + SPECPARM_LIMIT
     define_named_counters:
-	xor	al,al
-	xchg	al,[current_component]
+	xor	r11d,r11d
+	mov	al,[current_component]
+	mov	[current_component],r11b
 	test	al,al
 	jz	get_counter_name
 	cmp	al,','
@@ -2216,7 +2226,9 @@ variable_iterator_block:
 	mov	dl,SYMCLASS_EXPRESSION
 	mov	rbx,[current_context.base_namespace]
 	call	get_abstract_symbol
-	xchg	rdx,[rsp]
+	mov	r11,[rsp]
+	mov	[rsp],rdx
+	mov	rdx,r11
 	call	update_value_link
 	pop	rdx
 	pop	rdi rbx
@@ -2766,10 +2778,9 @@ match_block:
 	cmp	ax,301Ah
 	je	match_with_converted_number
     retract_match:
-	xor	esi,esi
-	mov	r11,[stored_position]
-	mov	[stored_position],rsi
-	mov	rsi,r11
+	xor	r11d,r11d
+	mov	rsi,[stored_position]
+	mov	[stored_position],r11
 	test	rsi,rsi
 	jz	no_match
 	mov	rbx,[stored_substitution]
@@ -2872,8 +2883,8 @@ match_block:
 	shl	eax,4
 	add	rax,[expression_workspace.memory_start]
 	mov	rcx,[rax+MatchedParameter.assembly_position]
-	mov	rsi,rcx
-	xchg	esi,[value_index]
+	mov	esi,[value_index]
+	mov	[value_index],ecx
 	sub	rcx,rsi
 	add	rsi,[assembly_workspace.memory_start]
 	mov	rdi,[directive_block]
@@ -3499,7 +3510,8 @@ add_line_to_macro:
 	retn
 add_label_to_macro:
 	mov	rcx,rsi
-	xchg	rsi,[line_start]
+	mov	rsi,[line_start]
+	mov	[line_start],rcx
 	sub	rcx,rsi
 	call	append_to_macro
 	mov	rsi,[line_start]
@@ -3919,7 +3931,9 @@ local_directive:
 	mov	[rdx+ValueDefinition.pass],eax
 	mov	[rdx+ValueDefinition.type],VALTYPE_NATIVE_COMMAND
 	lea	rax,[local_symbol_name]
-	xchg	rax,[rdx+ValueDefinition.value]
+	mov	r11,[rdx+ValueDefinition.value]
+	mov	[rdx+ValueDefinition.value],rax
+	mov	rax,r11
 	cmp	[rdx+ValueDefinition.block_length],0
 	je	next_local_declaration
 	and	[rdx+ValueDefinition.block_length],0

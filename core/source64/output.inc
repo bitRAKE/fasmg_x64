@@ -38,7 +38,8 @@ create_output_area:
 	add	[initial_output_area_entry],rax
 	add	rax,rcx
 	mov	rdi,rax
-	xchg	[output_areas_list_end],rax
+	mov	rax,[output_areas_list_end]
+	mov	[output_areas_list_end],rdi
 	sub	rcx,rax
 	sub	rdi,rcx
 	shr	ecx,2
@@ -111,8 +112,9 @@ create_area:
 	jz	create_area_definition
 	cmp	[rdx+ValueDefinition.reference_count],0
 	jne	retired_detached_value_immutable
-	xor	eax,eax
-	xchg	rax,[rdx+ValueDefinition.previous]
+	xor	r11d,r11d
+	mov	rax,[rdx+ValueDefinition.previous]
+	mov	[rdx+ValueDefinition.previous],r11
 	mov	[rcx],rax
 	jmp	adopt_area_definition
       retired_detached_value_immutable:
@@ -121,8 +123,8 @@ create_area:
     create_area_definition:
 	mov	ecx,sizeof.ValueDefinition
 	call	create_tree_element
-	mov	rcx,rax
-	xchg	rcx,[value_definition_chain]
+	mov	rcx,[value_definition_chain]
+	mov	[value_definition_chain],rax
 	mov	[rax+ValueDefinition.interlink],rcx
 	mov	rdx,rax
     adopt_area_definition:
@@ -138,8 +140,9 @@ create_area:
 	cmp	rcx,rax
 	jbe	initialize_area_block
 	push	rcx rdx
-	xor	eax,eax
-	xchg	rax,[rdx+ValueDefinition.value]
+	xor	r11d,r11d
+	mov	rax,[rdx+ValueDefinition.value]
+	mov	[rdx+ValueDefinition.value],r11
 	call	mfree
 	pop	rdx rcx
     allocate_area_block:
@@ -306,8 +309,9 @@ load_from_area:
 	rep	stosb
 	cmp	[value_length],0
 	je	load_ok
-	xor	ebx,ebx
-	xchg	rbx,[data_area_symbol]
+	xor	r11d,r11d
+	mov	rbx,[data_area_symbol]
+	mov	[data_area_symbol],r11
 	test	rbx,rbx
 	jz	area_offset_unavailable
 	mov	rdx,[rbx+SymbolTree_Leaf.retired_definition]
