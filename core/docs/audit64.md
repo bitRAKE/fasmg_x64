@@ -2,15 +2,17 @@
 
 Reviewed the g.l8vn Windows console port at `d3280c0` against upstream
 `e888130` and the earlier Windows AMD64 host at `2d99541` in fasmg_x86.
+The external-project follow-up covers the wide integer fix at `ba977f8`.
 This review covers the native core, its Windows projection and the emitted
 PE. The other hosts are comparison targets.
 
-**Main findings.** A workspace move could invalidate the address of a data
-label. The fix and a regression test are in `d3280c0`. The next correctness
-work is to check large reservations before narrowing them. Four memory
-exchanges are the first performance experiment worth repeating. Changing
-just those four more than halved median self-build time on the test machine.
-The timing experiments below left the production instructions unchanged.
+**Main findings.** The data-label workspace fix is in `d3280c0`.
+The fsprite tests exposed a second pointer error in wide integer to
+float conversion, fixed in `ba977f8`. The next correctness work is to
+check large reservations before narrowing them. Four changes to memory
+exchanges more than halved median self-build time on the test machine.
+The [external measurements](#external-projects) compare the same
+optimization on project builds. It remains on a separate branch.
 
 ## Source layout and synchronization
 
@@ -73,6 +75,27 @@ terminator bring the record to 4,085 bytes. The address fits the initial
 The fix reloads RSI from the workspace descriptor after the call.
 `test_label_after_workspace_growth` covers six sizes around that boundary
 and checks the address, data-unit size and output bytes.
+
+### Fixed — wide integer conversion truncated an AMD64 pointer
+
+All 15 fsprite builds reached the same failure in
+[floats.inc](../source64/floats.inc). A minimal reproducer is independent
+of the gBASIC macros.
+
+```asm
+dq ((1 shl 160) + 1) + 0.0
+```
+
+`number_to_float` keeps a 16-byte mantissa and four bytes of rounding
+information. For longer integers `unsigned_tail_contraction` scans the
+remaining low bytes to determine whether any bits are set. The loop
+decremented EBX, clearing the high half of the address before the byte
+load through RBX. The fix decrements RBX. The limb and flag operations
+retain their original widths.
+
+`test_wide_integer_to_float` checks 14 signed cases against both the
+Win32 assembler and Python's binary64 conversion. The test covers short
+tails, the first byte beyond the rounding tail, and values up to 1,001 bits.
 
 ### Open — large allocations and moving buffers
 
@@ -241,7 +264,8 @@ ranged from 0.516 to 1.479 seconds. The small branch timing difference
 is inconclusive, though the size saving is measurable. Repeat on other
 machines and on a symbol-heavy input, an arithmetic input and both
 petabyte controls before choosing a default. Run the full regression
-suite on any candidate. Only the production build received that coverage.
+suite on any candidate. The later four-site branch received additional
+coverage as described below.
 
 ### Other opportunities
 
@@ -261,6 +285,70 @@ suite on any candidate. Only the production build received that coverage.
   reserve. Keep the existing `sizeof.LineExcerpt` and
   `sizeof.MatchedParameter` assertions as examples.
 
+## External projects
+
+[tests/external.py](../../tests/external.py) runs the reference
+`core/fasmg.exe`, the corrected native host at `ba977f8` and optionally an
+experimental executable. The four-exchange trial at `0aa869a` on
+`perf/four-exchanges` includes the same wide-integer fix. Only the
+four exchange sequences and the R11 comment differ in the core sources.
+The [README](../../README.md#external-projects) gives reproduction commands.
+
+The runner uses the project's own includes for PSDK, the local fasm2
+headers for the Vulkan and gBASIC projects, and the existing generated
+shader, form and editor inputs. It does not link or execute the products.
+It sets `%t` and `__TIME__` to zero **before** including the project
+headers. gBASIC opens the PE format in the backend include. Pinning time
+afterwards let the timestamp and checksum differ in `states-x64.exe`.
+There is no postprocessing or masking of the bytes.
+
+The working copies used PSDK `168b9a76`, vk.fasmg `56a0ffb`, vk.gui
+`198d1ff` and fasm2 `4c7f374` as their Git baselines. The fsprite
+working copy contained local changes on top of `0835728`. The vk.game
+directory had no Git metadata. Generated inputs and local modifications
+can change the measurements. Rerun the comparison when those inputs change.
+
+### Output comparison
+
+Both AMD64 builds matched Win32 on all 59 cases. Each host produced
+67 files totaling 86,466,335 bytes. The names, sizes and SHA-256 hashes
+matched, as did standard output and diagnostics.
+
+| Project | Cases | Products |
+| --- | ---: | --- |
+| psdk.fasmg | 11 | 11 objects and 6 response files |
+| vk.fasmg | 13 | 13 objects and 2 .vkuse files |
+| vk.gui | 15 | 5 shader headers, 5 binary forms and 5 objects |
+| vk.game | 5 | 2 shader headers, a form name include and 2 objects |
+| fsprite | 15 | 8 PE executables, 3 WebAssembly modules, 3 IR files and 1 C source |
+
+The fsprite cases cover the assembler targets for `fsprite`, `poses`
+and `states` in `make.cmd`. HTML wrapping is outside the comparison.
+
+### Timings
+
+The table gives median wall seconds for three serial rounds per case on
+the Ryzen 9 7945HX. The hosts rotated through first, second and third place.
+Times include process startup, reading the inputs, assembly and output
+writes. The runner hashes the products after stopping the timer. Each of
+the 45 assemblies had to match the first Win32 run for its case.
+
+| Input | Win32 | AMD64 main | Four exchanges | Time saved vs main |
+| --- | ---: | ---: | ---: | ---: |
+| `psdk.fasmg/modules/edit/edit_view.asm` | 2.795 | 4.772 | 2.965 | 37.9% |
+| `vk.fasmg/tests/vk/everything.asm` | 0.446 | 1.023 | 0.608 | 40.6% |
+| `vk.gui/examples/studio/studio.asm` | 3.267 | 5.680 | 3.323 | 41.5% |
+| `vk.game/build/sample/editor.asm` | 2.719 | 5.246 | 2.888 | 45.0% |
+| `fsprite/fsprite.gbas` (Vulkan) | 2.715 | 6.488 | 2.938 | 54.7% |
+
+The five medians sum to 23.210 s on main and 12.722 s on the trial
+branch, a 45.2% reduction. Win32 totaled 11.942 s. The trial was faster
+than main in every case, with no overlap between the observed native
+and trial time ranges within each case. Win32 still had the lowest
+median on all five. The trial is worth carrying forward for the
+single-threaded host. The measurements do not establish the same gains
+on other processors or with a different data layout.
+
 ## Verification
 
 Run from the repository root. The last command requires the external
@@ -273,11 +361,16 @@ py -3 tests\win64.py
 py -3 tests\hang_suite.py 'C:\git\!bitRAKE\odd_tests\hang-suite'
 ```
 
-The verified executable at `d3280c0` is 80,896 bytes. Its SHA-256 is
-`C137DB2706F2D53716A67CDD611A6F6B17A07E12CD9DCF9BFC271F3F323389D2`.
+Both tested AMD64 executables are 80,896 bytes. Their SHA-256 digests are
 
-* All 14 groups in [win64.py](../../tests/win64.py) passed. They include
-  53 examples, four host builds, 6,150 arithmetic cases, the large-label
+* `ba977f8` — `EAA6319A5045D9CCF693821B2285C739EED1EAC4F8F21C2D7C6187B53E8B141F`
+* `0aa869a` — `FEAF8BA36C7CC1E503D50BBC40F83D0B070EA7AE3A23FA57F92FD54983B62E9F`
+
+Both builds passed the following checks.
+
+* All 15 groups in [win64.py](../../tests/win64.py) passed. They include
+  53 examples, four host builds, 6,150 arithmetic cases, 14 wide
+  integer conversions, the large-label
   boundary, Unicode paths and reads across 4 GiB in a sparse file.
   The instrumented build rejects low heap addresses, requires a rebased
   image above 4 GiB and follows the live addition handler through the

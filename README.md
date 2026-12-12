@@ -44,6 +44,42 @@ above 4 GiB, that heap allocations are above 4 GiB and that the live
 operator table resolves to the relocated addition handler. The probe
 must reproduce the ordinary executable byte for byte.
 
+## External projects
+
+[tests/external.py](tests/external.py) compares a selection of real builds
+from `psdk.fasmg`, `vk.fasmg`, `vk.gui`, `vk.game` and the gBASIC fsprite project.
+It runs the assembler only. It writes objects and their sidecars to temporary
+directories under `build` and compares names, lengths, SHA-256 digests,
+standard output and diagnostics with `core/fasmg.exe`.
+
+The default paths assume sibling project and fasm2 directories under
+`C:\git` and `C:\_0\gBASIC\001\project\fsprite`. Override them with
+`--git` and `--fsprite`. Use existing builds of the Vulkan projects. These
+provide generated inputs such as `tests/vk/everything.inc`, shader binaries,
+form files and `vk.game/build/sample/editor.asm`. A missing dependency
+fails the case. Use `--match` to select part of the suite.
+
+```powershell
+py -3 tests\external.py --jobs 4 --report build\parity.json
+py -3 tests\external.py --match states.ir
+py -3 tests\external.py --benchmark --report build\timings.json
+```
+
+Add `--candidate path\to\another.exe` to compare a third assembler.
+To reproduce the four-exchange comparison from `main` using the local
+experiment branch, extract its tracked executable without switching branches.
+
+```powershell
+New-Item -ItemType Directory -Force build | Out-Null
+py -3 -c "from pathlib import Path; import subprocess; Path('build/four-exchanges.exe').write_bytes(subprocess.check_output(['git','show','perf/four-exchanges:fasmg.exe']))"
+py -3 tests\external.py --candidate build\four-exchanges.exe --benchmark --report build\timings.json
+```
+
+The benchmark selects one case per project and rotates the host order
+across three serial rounds. Each round must reproduce the reference.
+Use `--repeat` to change the round count. Parallel runs are for correctness
+only. See the [audit](core/docs/audit64.md) for measurements and limitations.
+
 ## Optional hang suite
 
 With a separate checkout of the odd_tests cases, run the following from
