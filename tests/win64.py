@@ -9,12 +9,14 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / 'fasmg.exe'
+WIN32X64 = ROOT / 'fasmg-win32x64.exe'
+SOURCE32X64 = ROOT / 'core/source/windows/x64/fasmg.asm'
 REFERENCE = ROOT / 'core/fasmg.exe'
 HEADERS = ROOT / 'core/examples/x86/include'
 SOURCE64 = ROOT / 'core/source64/windows/fasmg.asm'
 
 
-class WindowsAMD64(unittest.TestCase):
+class WindowsHost:
     def setUp(self):
         build = ROOT / 'build'
         build.mkdir(exist_ok=True)
@@ -22,9 +24,9 @@ class WindowsAMD64(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.work = Path(temp.name)
 
-    def run_assembler(self, *args, code=0, exe=NATIVE, include=HEADERS):
+    def run_assembler(self, *args, code=0, exe=None, include=HEADERS):
         result = subprocess.run(
-            [exe, '-n', *args], cwd=self.work, timeout=60, capture_output=True,
+            [exe or self.host, '-n', *args], cwd=self.work, timeout=60, capture_output=True,
             env=dict(os.environ, INCLUDE=str(include)))
         self.assertEqual(result.returncode, code, (result.args, result.stdout[:256],
                                                    result.stderr[:512]))
@@ -32,7 +34,7 @@ class WindowsAMD64(unittest.TestCase):
 
     def compare(self, source, *options, include=HEADERS):
         files = []
-        for exe, name in [(REFERENCE, 'reference.bin'), (NATIVE, 'native.bin')]:
+        for exe, name in [(REFERENCE, 'reference.bin'), (self.host, 'native.bin')]:
             dest = self.work / name
             if dest.exists():
                 dest.unlink()
@@ -41,6 +43,203 @@ class WindowsAMD64(unittest.TestCase):
             files.append((dest.read_bytes(), result.stdout))
         self.assertEqual(files[0], files[1], str(source))
         return files[1]
+
+    def test_deep_source_context(self):
+        # Cross the original 4,000-byte source stack several times and
+        # exercise snapshot/restore while all of the parents are live.
+        src = self.work / 'nested.asm'
+        src.write_text('macro descend: n\n if n > 0\n  descend n-1\n end if\n'
+                       ' db 42\nend macro\ndescend 350\n')
+        data, _ = self.compare(src, '-r500')
+        self.assertEqual(data, b'*' * 351)
+
+    def test_namespace_traversal(self):
+        # The first pair shares 18 low FNV-1a bits. The second pair has
+        # the same full hash (0x4afdb298) and length. Exercise every slot
+        # at each level, nested namespaces and multipass traversal.
+        names = ['name06722', 'name02599', 'colb6336bc8b860', 'col870b7371502e']
+        names.extend(f'slot{i:04d}' for i in range(2048))
+        lines = ['namespace outer']
+        for level in range(12):
+            lines += [f'dd future{level}', f'namespace child{level}']
+        lines += [f'dd {name}' for name in names]
+        lines += [f'{name} = {n}' for n, name in enumerate(names)]
+        for level in reversed(range(12)):
+            lines += ['end namespace', f'future{level} = {level}']
+        lines += ['end namespace']
+        source = self.work / 'slots.asm'
+        source.write_text('\n'.join(lines))
+        data, _ = self.compare(source)
+        self.assertEqual(data, b''.join(struct.pack('<I', i)
+                                        for i in [*range(12), *range(len(names))]))
+
+    def test_packages(self):
+        packages = ROOT / 'packages'
+        include = os.pathsep.join(map(str, [packages / 'x86/include', packages / 'utility']))
+        sources = sorted(packages.rglob('*.asm'))
+        self.assertGreaterEqual(len(sources), 42)
+        for src in sources:
+            with self.subTest(source=src.relative_to(packages)):
+                # PE resources also use %t separately from the file header.
+                init = ("include 'format/format.inc'" if src.parent.name == 'x32'
+                        else 'PE.Settings.Stamp = 0')
+                data, _ = self.compare(src, '-i', 'define %t 0', '-i', init, include=include)
+                if src.name == 'basecode.asm':
+                    (self.work / 'BASECODE.BIN').write_bytes(data)
+
+    def test_wide_integer_to_float(self):
+        # The first 16 bytes of precision and a 4-byte rounding tail
+        # leave a variable number of low bytes to scan, starting at 21.
+        values = [sign * ((1 << bit) + 1) for bit in (128, 144, 152, 160, 161, 512, 1000)
+                  for sign in (1, -1)]
+        src = self.work / 'wide.asm'
+        src.write_text('\n'.join(f'dq ({value}) + 0.0' for value in values))
+        data, _ = self.compare(src)
+        self.assertEqual(data, b''.join(struct.pack('<d', float(n)) for n in values))
+
+    def test_mantissa_products(self):
+        # Check the low bits of the internal 128-bit result before it is
+        # reduced to a standard floating-point format. Include both orders
+        # because the reference accumulates partial products in order.
+        rng = random.Random(314159)
+        cases = ['dqq trunc (3335.456e51)']
+        for i in range(512):
+            a = (rng.getrandbits(127) | (1 << 127) | 1)
+            b = (rng.getrandbits(127) | (1 << 127) | 1)
+            if i < 128:
+                a = (a >> i) << i
+                shift = 127 - i
+                b = (b >> shift) << shift
+            for x, y in ((a, b), (b, a)):
+                cases.append(f'dqq trunc (({x} + 0.0) * ({y} + 0.0))')
+        for exponent in range(-120, 121):
+            cases.append(f'ddq (1.234567890123456789e{exponent}) * (-8.7654321e{-exponent})')
+        source = self.work / 'mantissa.asm'
+        source.write_text('\n'.join(cases))
+        data, _ = self.compare(source)
+        self.assertEqual(len(data), 1025 * 32 + 241 * 16)
+
+    def test_arithmetic(self):
+        rng = random.Random(17)
+        rand = rng.randrange
+        expressions = []
+        for op in ['+', '-', '*', '/', 'mod', 'xor', 'and', 'or', 'shl', 'shr']:
+            for i in range(450):
+                bits = 114 if i % 3 else 32
+                a = rand(-2**bits, 2**bits)
+                b = rand(112) if op in ('shl', 'shr') else rand(-2**112, 2**112)
+                expressions.append(f'dqq ({a}) {op} ({b})')
+        for op in ['+', '-', '*', '/']:
+            for _ in range(300):
+                a, b = (f'{rng.uniform(-100, 100):.8f}e{rand(-40, 40)}' for _ in range(2))
+                expressions.append(f'dq ({a}) {op} ({b})')
+        expressions.extend(f'dqq -({1 << i})' for i in range(250))
+        for _ in range(200):
+            expressions.append(f'dqq trunc ({rand(-10000, 10000)}.456e{rand(-10, 65)})')
+        source = self.work / 'arithmetic.asm'
+        source.write_text('\n'.join(expressions))
+        self.compare(source)
+
+
+    def test_examples(self):
+        sources = sorted((ROOT / 'core/examples').rglob('*.asm'))
+        self.assertGreaterEqual(len(sources), 11)
+        for src in sources:
+            with self.subTest(source=src.name):
+                # Pin the timestamp for PE examples so two builds can be compared.
+                options = ['-i', 'PE.Settings.Stamp = 0'] if src.stem.startswith('win') else []
+                self.compare(src, *options)
+
+    def test_build_hosts(self):
+        for host in ['linux', 'linux/x64', 'windows']:
+            with self.subTest(host=host):
+                self.compare(ROOT / 'core/source' / host / 'fasmg.asm')
+        binary, _ = self.compare(SOURCE32X64)
+        self.assertEqual(binary, WIN32X64.read_bytes())
+        binary, _ = self.compare(SOURCE64)
+        self.assertEqual(binary, NATIVE.read_bytes())
+
+    def test_options_and_include(self):
+        inc = self.work / 'include path'
+        inc.mkdir()
+        (inc / 'constants.inc').write_text('db x, y, x+y')
+        (self.work / 'input file.asm').write_text(
+            "include 'constants.inc'\ndisplay 'done'\n")
+        result = self.run_assembler('-i', 'x = 5', '-i', 'y = 37', '-v', '1',
+                                    '-e2', '-r100', '-p10', 'input file.asm',
+                                    'out file.bin', include=inc)
+        self.assertEqual(result.stdout, b'done\r\n')
+        self.assertEqual((self.work / 'out file.bin').read_bytes(), bytes([5, 37, 42]))
+
+    def test_file_and_arenas(self):
+        data = bytes(range(256)) * 64
+        (self.work / 'input data').write_bytes(data)
+        src = self.work / 'test.asm'
+        src.write_text("file 'input data':4093,8201\ndb 8000000 dup 5Ah\n")
+        binary, _ = self.compare(src)
+        self.assertEqual(binary, data[4093:12294] + b'Z' * 8000000)
+
+    def test_file_above_4g(self):
+        import ctypes
+        import msvcrt
+
+        with (self.work / 'sparse.bin').open('wb') as stream:
+            handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+            returned = ctypes.c_ulong()
+            # FSCTL_SET_SPARSE must succeed before extending the file.
+            if not ctypes.windll.kernel32.DeviceIoControl(
+                    handle, 0x900C4, None, 0, None, 0, ctypes.byref(returned), None):
+                self.skipTest('Sparse files unavailable on this volume')
+            stream.seek(2**32 - 4)
+            stream.write(b'abcdefghijk')
+        src = self.work / 'test.asm'
+        src.write_text("file 'sparse.bin':4294967294,6\n"
+                       "file 'sparse.bin':4294967298\n"
+                       "file 'sparse.bin':4294967292,7\n")
+        self.assertEqual(self.compare(src)[0], b'cdefghghijkabcdefg')
+
+    def test_display_chunks(self):
+        src = self.work / 'test.asm'
+        src.write_text("repeat 4096\n display '0123456789abcdef'\nend repeat\n")
+        _, text = self.compare(src)
+        self.assertEqual(text, b'0123456789abcdef' * 4096 + b'\r\n')
+
+    def test_pass_limit(self):
+        src = self.work / 'test.asm'
+        src.write_text('db next-$\nnext:\n')
+        result = self.run_assembler('-p1', src, 'out', code=2)
+        self.assertIn(b'allowed number of passes', result.stderr)
+        self.assertFalse((self.work / 'out').exists())
+        self.assertEqual(self.compare(src)[0], b'\x01')
+
+    def test_failures(self):
+        self.assertIn(b'Usage:', self.run_assembler('-p0', code=1).stdout)
+        self.assertIn(b'Error:', self.run_assembler('missing.asm', code=2).stderr)
+        (self.work / 'bad.asm').write_text("err 'expected diagnostic'\n")
+        result = self.run_assembler('bad.asm', 'out', code=2)
+        self.assertIn(b'expected diagnostic', result.stderr)
+        self.assertFalse((self.work / 'out').exists())
+        (self.work / 'ok.asm').write_text('db 1')
+        result = self.run_assembler('ok.asm', 'missing/out.bin', code=3)
+        self.assertIn(b'failed to write', result.stderr)
+
+
+class Windows32x64(WindowsHost, unittest.TestCase):
+    host = WIN32X64
+
+    def test_fixed_image(self):
+        image = self.host.read_bytes()
+        pe, = struct.unpack_from('<I', image, 0x3c)
+        self.assertEqual(struct.unpack_from('<4sH', image, pe), (b'PE\0\0', 0x8664))
+        opt = pe + 24
+        self.assertEqual(struct.unpack_from('<H', image, opt)[0], 0x20b)
+        self.assertEqual(struct.unpack_from('<Q', image, opt + 24)[0], 0x400000)
+        self.assertEqual(struct.unpack_from('<H', image, opt + 70)[0] & 0x160, 0x100)
+        self.assertEqual(struct.unpack_from('<II', image, opt + 112 + 5 * 8), (0, 0))
+
+
+class WindowsAMD64(WindowsHost, unittest.TestCase):
+    host = NATIVE
 
     def test_image(self):
         image = NATIVE.read_bytes()
@@ -140,35 +339,6 @@ class WindowsAMD64(unittest.TestCase):
             result = self.run_assembler(f'-p{mode}', source, 'unused.bin', code=3, exe=exe)
             self.assertIn(b'not enough memory', result.stderr)
 
-    def test_deep_source_context(self):
-        # Cross the original 4,000-byte source stack several times and
-        # exercise snapshot/restore while all of the parents are live.
-        src = self.work / 'nested.asm'
-        src.write_text('macro descend: n\n if n > 0\n  descend n-1\n end if\n'
-                       ' db 42\nend macro\ndescend 350\n')
-        data, _ = self.compare(src, '-r500')
-        self.assertEqual(data, b'*' * 351)
-
-    def test_namespace_traversal(self):
-        # The first pair shares 18 low FNV-1a bits. The second pair has
-        # the same full hash (0x4afdb298) and length. Exercise every slot
-        # at each level, nested namespaces and multipass traversal.
-        names = ['name06722', 'name02599', 'colb6336bc8b860', 'col870b7371502e']
-        names.extend(f'slot{i:04d}' for i in range(2048))
-        lines = ['namespace outer']
-        for level in range(12):
-            lines += [f'dd future{level}', f'namespace child{level}']
-        lines += [f'dd {name}' for name in names]
-        lines += [f'{name} = {n}' for n, name in enumerate(names)]
-        for level in reversed(range(12)):
-            lines += ['end namespace', f'future{level} = {level}']
-        lines += ['end namespace']
-        source = self.work / 'slots.asm'
-        source.write_text('\n'.join(lines))
-        data, _ = self.compare(source)
-        self.assertEqual(data, b''.join(struct.pack('<I', i)
-                                        for i in [*range(12), *range(len(names))]))
-
     def test_unicode_paths(self):
         inc = self.work / '\u03b1 \u6e90'
         inc.mkdir()
@@ -178,102 +348,6 @@ class WindowsAMD64(unittest.TestCase):
         dest = inc / '\u0432\u044b\u0445\u043e\u0434.bin'
         self.run_assembler(source, dest, include=inc)
         self.assertEqual(dest.read_bytes(), b'*')
-
-    def test_packages(self):
-        packages = ROOT / 'packages'
-        include = os.pathsep.join(map(str, [packages / 'x86/include', packages / 'utility']))
-        sources = sorted(packages.rglob('*.asm'))
-        self.assertGreaterEqual(len(sources), 42)
-        for src in sources:
-            with self.subTest(source=src.relative_to(packages)):
-                # PE resources also use %t separately from the file header.
-                init = ("include 'format/format.inc'" if src.parent.name == 'x32'
-                        else 'PE.Settings.Stamp = 0')
-                data, _ = self.compare(src, '-i', 'define %t 0', '-i', init, include=include)
-                if src.name == 'basecode.asm':
-                    (self.work / 'BASECODE.BIN').write_bytes(data)
-
-    def test_wide_integer_to_float(self):
-        # The first 16 bytes of precision and a 4-byte rounding tail
-        # leave a variable number of low bytes to scan, starting at 21.
-        values = [sign * ((1 << bit) + 1) for bit in (128, 144, 152, 160, 161, 512, 1000)
-                  for sign in (1, -1)]
-        src = self.work / 'wide.asm'
-        src.write_text('\n'.join(f'dq ({value}) + 0.0' for value in values))
-        data, _ = self.compare(src)
-        self.assertEqual(data, b''.join(struct.pack('<d', float(n)) for n in values))
-
-    def test_mantissa_products(self):
-        # Check the low bits of the internal 128-bit result before it is
-        # reduced to a standard floating-point format. Include both orders
-        # because the reference accumulates partial products in order.
-        rng = random.Random(314159)
-        cases = ['dqq trunc (3335.456e51)']
-        for i in range(512):
-            a = (rng.getrandbits(127) | (1 << 127) | 1)
-            b = (rng.getrandbits(127) | (1 << 127) | 1)
-            if i < 128:
-                a = (a >> i) << i
-                shift = 127 - i
-                b = (b >> shift) << shift
-            for x, y in ((a, b), (b, a)):
-                cases.append(f'dqq trunc (({x} + 0.0) * ({y} + 0.0))')
-        for exponent in range(-120, 121):
-            cases.append(f'ddq (1.234567890123456789e{exponent}) * (-8.7654321e{-exponent})')
-        source = self.work / 'mantissa.asm'
-        source.write_text('\n'.join(cases))
-        data, _ = self.compare(source)
-        self.assertEqual(len(data), 1025 * 32 + 241 * 16)
-
-    def test_arithmetic(self):
-        rng = random.Random(17)
-        rand = rng.randrange
-        expressions = []
-        for op in ['+', '-', '*', '/', 'mod', 'xor', 'and', 'or', 'shl', 'shr']:
-            for i in range(450):
-                bits = 114 if i % 3 else 32
-                a = rand(-2**bits, 2**bits)
-                b = rand(112) if op in ('shl', 'shr') else rand(-2**112, 2**112)
-                expressions.append(f'dqq ({a}) {op} ({b})')
-        for op in ['+', '-', '*', '/']:
-            for _ in range(300):
-                a, b = (f'{rng.uniform(-100, 100):.8f}e{rand(-40, 40)}' for _ in range(2))
-                expressions.append(f'dq ({a}) {op} ({b})')
-        expressions.extend(f'dqq -({1 << i})' for i in range(250))
-        for _ in range(200):
-            expressions.append(f'dqq trunc ({rand(-10000, 10000)}.456e{rand(-10, 65)})')
-        source = self.work / 'arithmetic.asm'
-        source.write_text('\n'.join(expressions))
-        self.compare(source)
-
-
-    def test_examples(self):
-        sources = sorted((ROOT / 'core/examples').rglob('*.asm'))
-        self.assertGreaterEqual(len(sources), 11)
-        for src in sources:
-            with self.subTest(source=src.name):
-                # Pin the timestamp for PE examples so two builds can be compared.
-                options = ['-i', 'PE.Settings.Stamp = 0'] if src.stem.startswith('win') else []
-                self.compare(src, *options)
-
-    def test_build_hosts(self):
-        for host in ['linux', 'linux/x64', 'windows']:
-            with self.subTest(host=host):
-                self.compare(ROOT / 'core/source' / host / 'fasmg.asm')
-        binary, _ = self.compare(SOURCE64)
-        self.assertEqual(binary, NATIVE.read_bytes())
-
-    def test_options_and_include(self):
-        inc = self.work / 'include path'
-        inc.mkdir()
-        (inc / 'constants.inc').write_text('db x, y, x+y')
-        (self.work / 'input file.asm').write_text(
-            "include 'constants.inc'\ndisplay 'done'\n")
-        result = self.run_assembler('-i', 'x = 5', '-i', 'y = 37', '-v', '1',
-                                    '-e2', '-r100', '-p10', 'input file.asm',
-                                    'out file.bin', include=inc)
-        self.assertEqual(result.stdout, b'done\r\n')
-        self.assertEqual((self.work / 'out file.bin').read_bytes(), bytes([5, 37, 42]))
 
     def test_label_after_workspace_growth(self):
         # At 4072 the address fits in 4096 bytes, but adding the label
@@ -290,58 +364,6 @@ class WindowsAMD64(unittest.TestCase):
                                'assert sizeof space = 2\n')
                 self.run_assembler(src, 'address.bin')
                 self.assertEqual((self.work / 'address.bin').read_bytes(), b'*')
-
-    def test_file_and_arenas(self):
-        data = bytes(range(256)) * 64
-        (self.work / 'input data').write_bytes(data)
-        src = self.work / 'test.asm'
-        src.write_text("file 'input data':4093,8201\ndb 8000000 dup 5Ah\n")
-        binary, _ = self.compare(src)
-        self.assertEqual(binary, data[4093:12294] + b'Z' * 8000000)
-
-    def test_file_above_4g(self):
-        import ctypes
-        import msvcrt
-
-        with (self.work / 'sparse.bin').open('wb') as stream:
-            handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
-            returned = ctypes.c_ulong()
-            # FSCTL_SET_SPARSE must succeed before extending the file.
-            if not ctypes.windll.kernel32.DeviceIoControl(
-                    handle, 0x900C4, None, 0, None, 0, ctypes.byref(returned), None):
-                self.skipTest('Sparse files unavailable on this volume')
-            stream.seek(2**32 - 4)
-            stream.write(b'abcdefghijk')
-        src = self.work / 'test.asm'
-        src.write_text("file 'sparse.bin':4294967294,6\n"
-                       "file 'sparse.bin':4294967298\n"
-                       "file 'sparse.bin':4294967292,7\n")
-        self.assertEqual(self.compare(src)[0], b'cdefghghijkabcdefg')
-
-    def test_display_chunks(self):
-        src = self.work / 'test.asm'
-        src.write_text("repeat 4096\n display '0123456789abcdef'\nend repeat\n")
-        _, text = self.compare(src)
-        self.assertEqual(text, b'0123456789abcdef' * 4096 + b'\r\n')
-
-    def test_pass_limit(self):
-        src = self.work / 'test.asm'
-        src.write_text('db next-$\nnext:\n')
-        result = self.run_assembler('-p1', src, 'out', code=2)
-        self.assertIn(b'allowed number of passes', result.stderr)
-        self.assertFalse((self.work / 'out').exists())
-        self.assertEqual(self.compare(src)[0], b'\x01')
-
-    def test_failures(self):
-        self.assertIn(b'Usage:', self.run_assembler('-p0', code=1).stdout)
-        self.assertIn(b'Error:', self.run_assembler('missing.asm', code=2).stderr)
-        (self.work / 'bad.asm').write_text("err 'expected diagnostic'\n")
-        result = self.run_assembler('bad.asm', 'out', code=2)
-        self.assertIn(b'expected diagnostic', result.stderr)
-        self.assertFalse((self.work / 'out').exists())
-        (self.work / 'ok.asm').write_text('db 1')
-        result = self.run_assembler('ok.asm', 'missing/out.bin', code=3)
-        self.assertIn(b'failed to write', result.stderr)
 
 
 if __name__ == '__main__':
