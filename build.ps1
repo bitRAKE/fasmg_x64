@@ -27,6 +27,17 @@ try {
         throw 'Expected an AMD64 PE32+ executable'
     }
 
+    $optional = $pe + 24
+    $flags = [BitConverter]::ToUInt16($image, $optional + 70)
+    $relocations = $optional + 112 + 5 * 8
+    if ([BitConverter]::ToUInt32($image, $optional + 48) -ne 10 -or
+        [BitConverter]::ToUInt16($image, $optional + 68) -ne 3 -or
+        ($flags -band 0x160) -ne 0x160 -or
+        [BitConverter]::ToUInt32($image, $relocations) -eq 0 -or
+        [BitConverter]::ToUInt32($image, $relocations + 4) -eq 0) {
+        throw 'Expected subsystem 10.0 console, NX, high-entropy ASLR and base relocations'
+    }
+
     & ".\$first" $source $second
     if ($LASTEXITCODE -ne 0) { throw "Native rebuild failed ($LASTEXITCODE)" }
     $hash = (Get-FileHash -LiteralPath $second -Algorithm SHA256).Hash

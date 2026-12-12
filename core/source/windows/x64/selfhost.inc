@@ -1,17 +1,41 @@
-; Use the same x64 instruction set, packed structures and use32on64
-; macros as the upstream Linux AMD64 host. The ELF macro is unused.
-include '../../linux/x64/selfhost.inc'
+include '../../../examples/x86/include/x64.inc'
+
+macro struct? name
+	macro ends?!
+			end namespace
+		esc end struc
+		virtual at 0
+			name name
+			sizeof.name = $
+		end virtual
+		purge ends?
+	end macro
+	esc struc name
+		label . : sizeof.name
+		namespace .
+end macro
+
 include '../kernel32.inc'
 include '../../../../packages/x86/include/macro/import64.inc'
 include '../../../../packages/x86/include/macro/proc64.inc'
 
 ; Core routines have a private register ABI. Either stack parity can
 ; reach an API call, including via a tail jump to a fatal error handler.
-; The core reserves RBP and Win64 preserves it. Align dynamically here
+; The core reserves R15 and Win64 preserves it. Align dynamically here
 ; and let the standard invoke handle argument placement and home space.
 macro winapi target*,args&
-	mov	rbp,rsp
+	mov	r15,rsp
 	and	rsp,-16
 	invoke	target,args
-	mov	rsp,rbp
+	mov	rsp,r15
+end macro
+
+; Long-range count branches preserve arithmetic flags.
+macro jrcxz? target
+	local taken,skip
+	jrcxz taken
+	jmp skip
+    taken:
+	jmp target
+    skip:
 end macro

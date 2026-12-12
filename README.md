@@ -1,63 +1,84 @@
-# fasmg for Windows AMD64
+# fasmg for Windows 11 x64
 
-Run the repository-root **fasmg.exe** on x64 Windows. It is a standalone
-PE32+ console program. It needs only the Windows system libraries at runtime.
-The original Win32 assembler remains at `core\fasmg.exe` for bootstrapping
-and comparison.
+The repository-root **fasmg.exe** is a standalone AMD64 console assembler.
+It imports only KERNEL32.DLL. The host architecture does not restrict the
+target instruction sets that fasmg macros can assemble.
 
 ```powershell
 .\fasmg.exe source.asm output.bin
 ```
 
-The [manual](core/docs/manual.txt) covers the language. For a working x86
-example, run the following from the repository root in PowerShell.
+For a working x86 example, run the following from the repository root.
 
 ```powershell
 $env:INCLUDE = "$PWD\core\examples\x86\include"
 .\fasmg.exe core\examples\x86\win64.asm hello.exe
 ```
 
+See the [language manual](core/docs/manual.txt) for syntax and the
+[license](core/license.txt) for the upstream copyright and license terms.
+
 ## Build and verify
 
 ```powershell
-.\build.ps1
+.\build.ps1 -Bootstrap .\fasmg.exe
 py -3 tests\win64.py
 ```
 
-The build uses the included Win32 bootstrap, checks the AMD64 machine
-type and PE32+ magic, then runs the new assembler on its own source.
-It replaces the root executable only after the two SHA-256 digests match.
-To build entirely with AMD64 executables, use
-`.\build.ps1 -Bootstrap .\fasmg.exe`. No SDK, external headers or network
-connection are needed. Python 3 is only used for the regression tests.
+This builds entirely with AMD64 executables. Running `.\build.ps1` without
+arguments starts from the included upstream Win32 bootstrap at
+`core\fasmg.exe`. No SDK, external headers or network connection are needed.
+The build checks the PE headers and runs the new assembler on its own
+source. It only replaces the root executable when both stages have the
+same SHA-256 digest.
 
-Tests compare bytes with the Win32 reference across the bundled examples
-and four host builds. They also check command-line options, include paths,
-pass limits, diagnostics, large output, file offsets and console writes.
+The tests use Python 3 and the Win32 reference. They compare output for
+the bundled core and package examples, four host builds and 6,150 arithmetic
+cases. They exercise Unicode paths, command-line switches, diagnostics,
+pass limits, output growth and reads across the 4 GiB file boundary
+(on volumes with sparse file support).
 
-## Implementation
+The relocation test builds a separate executable with
+`-i "VERIFY_HIGH_ADDRESSES = 1"`. It checks that Windows rebased the image
+above 4 GiB, that heap allocations are above 4 GiB and that the live
+operator table resolves to the relocated addition handler. The probe
+must reproduce the ordinary executable byte for byte.
 
-This fork starts at upstream [fasmg g.l8vn](https://github.com/tgrysztar/fasmg/commit/e888130a6a3d5b4c38fb965e6b94ebbc01dd703d).
-The [Windows AMD64 host](core/source/windows/x64) uses the shared assembler
-sources unchanged. The Linux x64 self-host macros expand register saves,
-stack accesses and indirect branches into AMD64 instructions at assembly
-time. The Win64 host uses the bundled `proc64.inc` and `import64.inc` for
-API calls and imports. The command line and paths follow the original
-Windows ANSI interface.
+## Optional hang suite
 
-The engine retains 32-bit internal pointers. The image has a fixed base of
-`0x400000` with ASLR disabled. The allocator uses `VirtualQuery` and
-`VirtualAlloc` to locate usable ranges below 4 GiB. Available working memory
-is limited by free space in that range. The native stack, OS handles, file
-positions and import addresses are 64-bit. The host architecture does not
-restrict the target instruction sets that fasmg macros can assemble.
+With a separate checkout of the odd_tests cases, run the following from
+the repository root. Pass the path to your copy of the suite.
 
-See [license.txt](core/license.txt) for the upstream copyright and license.
+```powershell
+py -3 tests\hang_suite.py 'C:\git\!bitRAKE\odd_tests\hang-suite'
+```
 
-## Upstream examples library
+The runner compares the reference and x64 exit codes, diagnostics, display
+text and output hashes. It allows 45 seconds for each petabyte control and
+5 seconds per process for the other cases. A matching timeout means both
+processes exceeded the budget. The assembler keeps the original pass and
+recursion limits. Unbounded loops within one pass still need an external
+timeout.
 
-This is a collection of various macroinstruction sets, scripts and examples for fasmg.
+## Architecture
 
-- The official website of flat assembler: http://flatassembler.net/
-- Overview of fasmg: http://flatassembler.net/docs.php?article=fasmg
-- Manual: http://flatassembler.net/docs.php?article=fasmg_manual
+- The [AMD64 engine](core/source/amd64) uses 64-bit addresses in workspaces,
+  symbol trees, expression records, CALM instructions, token caches and
+  dispatch tables. The Windows build assembles these sources directly.
+  The original sources remain available for the other hosts.
+- The [Windows host](core/source/windows/x64) targets the PE32+ console
+  subsystem 10.0. It requests high-entropy ASLR and NX, with a preferred
+  image base of `0x140000000` and DIR64 base relocations. Internal routines
+  use a private register convention. Calls into Windows use the Win64 ABI.
+- Windows supplies UTF-16 command lines and environment variables. The
+  engine uses UTF-8 for these strings and filenames. Write non-ASCII paths
+  in source in UTF-8. The host uses CreateFile2, SetFilePointerEx,
+  GetSystemTimePreciseAsFileTime and GetTickCount64. The embedded manifest
+  declares long-path awareness.
+- HeapAlloc and HeapReAlloc use the process heap without a low-address
+  requirement. Individual buffers, source lengths and offsets within
+  values still use 32-bit counts. A single buffer must fit below 4 GiB
+  including its metadata and growth margin. File positions are 64-bit.
+
+This fork builds on the Windows host at `2d99541` and upstream
+[fasmg g.l8vn](https://github.com/tgrysztar/fasmg/commit/e888130a6a3d5b4c38fb965e6b94ebbc01dd703d).

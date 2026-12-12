@@ -1,25 +1,19 @@
 LINE_FEED equ 13,10
 
-struct MEMORY_BASIC_INFORMATION
-	BaseAddress dq ?
-	AllocationBase dq ?
-	AllocationProtect dd ?
-	PartitionId dw ?
-	reserved dw ?
-	RegionSize dq ?
-	State dd ?
-	Protect dd ?
-	Kind dd ?
-	padding dd ?
-ends
-assert sizeof.MEMORY_BASIC_INFORMATION = 48
+CP_UTF8 = 65001
+PATH_CAPACITY = 32768
+COMMAND_CAPACITY = 3*PATH_CAPACITY
 
 system_init:
+	; Keep the character table in a legacy register for AH/DH lookups.
+	lea	rbp,[characters]
+	winapi	GetProcessHeap
+	mov	[memory],rax
 	winapi	GetStdHandle,STD_OUTPUT_HANDLE
 	mov	[stdout],rax
 	winapi	GetStdHandle,STD_ERROR_HANDLE
 	mov	[stderr],rax
-	winapi	GetSystemTimeAsFileTime,timestamp
+	winapi	GetSystemTimePreciseAsFileTime,timestamp
 	mov	rax,[timestamp]
 	mov	rcx,116444736000000000
 	sub	rax,rcx
@@ -34,56 +28,65 @@ get_timestamp:
 	mov	edx,dword [timestamp+4]
 	retn
 
-; malloc.inc keeps all its arenas until process exit. Only allocate
-; complete ranges whose one-past-end pointer fits in a core dword.
-; ECX = minimum size -> EAX = address, ECX = actual size or zero.
-valloc:
-	add	ecx,0FFFFh
-	jc	allocation_failed
-	and	ecx,-10000h
-	cmp	ecx,100000h
-	jae	arena_size_ready
-	mov	ecx,100000h
-    arena_size_ready:
-	mov	r12d,ecx
-	mov	r13d,10000h
-    find_arena:
-	mov	eax,r13d
-	add	eax,r12d
-	jc	allocation_failed
-	winapi	VirtualQuery,r13,region,sizeof.MEMORY_BASIC_INFORMATION
+; Sizes of individual buffers are dwords. Pointers and the aggregate
+; size of the process heap have no such restriction.
+malloc:
+malloc_fixed:
+malloc_growable:
+	call	round_allocation
+	winapi	HeapAlloc,[memory],0,r12
+    allocated:
 	test	rax,rax
-	jz	allocation_failed
-	mov	r14,[region.BaseAddress]
-	add	r14,[region.RegionSize]
-	cmp	[region.State],MEM_FREE
-	jne	next_region
-	mov	rax,r14
-	sub	rax,r13
-	cmp	rax,r12
-	jb	next_region
-	winapi	VirtualAlloc,r13,r12,MEM_RESERVE or MEM_COMMIT,PAGE_READWRITE
-	test	rax,rax
-	jz	allocation_failed
+	jz	out_of_memory
+    if defined VERIFY_HIGH_ADDRESSES
+	mov	rdx,rax
+	shr	rdx,32
+	jz	verification_failed
+    end if
 	mov	ecx,r12d
 	retn
-    next_region:
-	lea	r13,[r14+0FFFFh]
-	and	r13,-10000h
-	mov	rax,r13
-	shr	rax,32
-	jz	find_arena
-    allocation_failed:
-	xor	ecx,ecx
+realloc:
+	call	round_allocation
+	mov	r8,rax
+	winapi	HeapReAlloc,[memory],0,r8,r12
+	jmp	allocated
+    round_allocation:
+	; Check all 64 bits before rounding into a dword capacity.
+	mov	r12d,0FFFFFFF0h
+	cmp	rcx,r12
+	ja	out_of_memory
+	lea	r12,[rcx+15]
+	and	r12,-16
+	jnz	allocation_size_ready
+	mov	r12d,16
+    allocation_size_ready:
+	retn
+mfree:
+	test	rax,rax
+	jz	interface_error
+	cmp	rax,-1
+	je	interface_error
+	mov	r8,rax
+	winapi	HeapFree,[memory],0,r8
+	cmp	eax,1
 	retn
 
-; RBX holds the full HANDLE between open/create and close. The engine
-; treats it as opaque and its register pushes preserve all 64 bits.
 open:
-	winapi	CreateFile,edx,GENERIC_READ,FILE_SHARE_READ,0,OPEN_EXISTING,0,0
-	jmp	file_opened
+	mov	r12d,GENERIC_READ
+	mov	r13d,FILE_SHARE_READ
+	mov	r14d,OPEN_EXISTING
+	jmp	open_path
 create:
-	winapi	CreateFile,edx,GENERIC_WRITE,0,0,CREATE_ALWAYS,0,0
+	mov	r12d,GENERIC_WRITE
+	xor	r13d,r13d
+	mov	r14d,CREATE_ALWAYS
+    open_path:
+	mov	r8,rdx
+	lea	r10,[wide_path]
+	winapi	MultiByteToWideChar,CP_UTF8,0,r8,-1,r10,PATH_CAPACITY
+	test	eax,eax
+	jz	interface_error
+	winapi	CreateFile2,wide_path,r12d,r13d,r14d,0
     file_opened:
 	cmp	rax,INVALID_HANDLE_VALUE
 	je	interface_error
@@ -134,14 +137,14 @@ display_error_string:
 	test	ecx,ecx
 	jnz	write_portion
 	xor	al,al
-	mov	edi,esi
+	mov	rdi,rsi
 	or	ecx,-1
 	repne	scasb
 	not	ecx
 	dec	ecx
     write_portion:
 	mov	r13d,ecx
-	mov	edi,esi
+	mov	rdi,rsi
     next_portion:
 	mov	r8d,51200
 	cmp	r13d,r8d
@@ -152,27 +155,30 @@ display_error_string:
 	mov	eax,[transferred]
 	test	eax,eax
 	jz	display_done
-	add	edi,eax
+	add	rdi,rax
 	sub	r13d,eax
 	ja	next_portion
     display_done:
 	retn
 
 get_environment_variable:
-; ESI = name, EDI = buffer, ECX = capacity. Return size including NUL.
+; RSI = UTF-16 name, RDI = UTF-8 destination, ECX = capacity or zero.
+; Return the required byte count including the NUL.
 	mov	r12d,ecx
-	winapi	GetEnvironmentVariable,esi,edi,r12d
-	test	r12d,r12d
-	jnz	copy_environment_variable
-	; A missing variable still needs a byte for the empty string.
+	lea	r13,[wide_path]
+	winapi	GetEnvironmentVariableW,rsi,r13,PATH_CAPACITY
 	test	eax,eax
-	jnz	environment_variable_ready
-	inc	eax
+	jz	empty_variable
+	cmp	eax,PATH_CAPACITY
+	jae	out_of_memory
+	winapi	WideCharToMultiByte,CP_UTF8,0,r13,-1,rdi,r12,0,0
+	test	eax,eax
+	jz	out_of_memory
 	retn
-    copy_environment_variable:
-	cmp	eax,r12d
-	jae	environment_variable_ready
-	mov	byte [edi+eax],0
-	inc	eax
-    environment_variable_ready:
+    empty_variable:
+	mov	eax,1
+	test	r12d,r12d
+	jz	empty_variable_ready
+	mov	byte [rdi],0
+    empty_variable_ready:
 	retn

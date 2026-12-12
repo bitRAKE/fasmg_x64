@@ -1,6 +1,8 @@
 """Regression tests for the Windows AMD64 fasmg host. Uses only Python 3."""
 import os
 from pathlib import Path
+import random
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -27,17 +29,113 @@ class WindowsAMD64(unittest.TestCase):
                                                    result.stderr[:512]))
         return result
 
-    def compare(self, source, *options):
+    def compare(self, source, *options, include=HEADERS):
         files = []
         for exe, name in [(REFERENCE, 'reference.bin'), (NATIVE, 'native.bin')]:
             dest = self.work / name
             if dest.exists():
                 dest.unlink()
-            result = self.run_assembler(*options, source, dest, exe=exe)
+            result = self.run_assembler(*options, source, dest, exe=exe, include=include)
             self.assertEqual(result.stderr, b'')
             files.append((dest.read_bytes(), result.stdout))
         self.assertEqual(files[0], files[1], str(source))
         return files[1]
+
+    def test_image(self):
+        image = NATIVE.read_bytes()
+        def read(fmt, offset):
+            return struct.unpack_from('<' + fmt, image, offset)
+
+        pe, = read('I', 0x3c)
+        signature, machine, sections = read('4sHH', pe)
+        self.assertEqual((signature, machine), (b'PE\0\0', 0x8664))
+        size, attributes = read('HH', pe + 20)
+        self.assertEqual(attributes & 0x21, 0x20)  # large address aware, relocations present
+        opt = pe + 24
+        self.assertEqual(read('H', opt), (0x20b,))
+        self.assertGreater(read('Q', opt + 24)[0], 0xffffffff)
+        self.assertEqual(read('HH', opt + 40), (10, 0))
+        self.assertEqual(read('HH', opt + 48), (10, 0))
+        subsystem, features = read('HH', opt + 68)
+        self.assertEqual(subsystem, 3)
+        self.assertEqual(features & 0x160, 0x160)
+        reloc, length = read('II', opt + 112 + 5 * 8)
+        self.assertGreater(length, 8)
+        for index in range(sections):
+            rva, raw_size, raw = read('III', opt + size + 40 * index + 12)
+            if rva <= reloc and reloc + length <= rva + raw_size:
+                pos = raw + reloc - rva
+                break
+        else:
+            self.fail('Base relocations are missing from the image')
+        end = pos + length
+        types = set()
+        while pos < end:
+            _, block = read('II', pos)
+            self.assertTrue(8 <= block <= end - pos and block % 4 == 0)
+            for entry in range(pos + 8, pos + block, 2):
+                types.add(read('H', entry)[0] >> 12)
+            pos += block
+        self.assertEqual(types - {0}, {10})  # padding and DIR64 only
+
+    def test_relocated_self_host(self):
+        # The probe rejects its preferred base and low image/heap addresses.
+        source = ROOT / 'core/source/windows/x64/fasmg.asm'
+        probe = self.work / 'probe.exe'
+        rebuilt = self.work / 'rebuilt.exe'
+        self.run_assembler('-i', 'VERIFY_HIGH_ADDRESSES = 1', source, probe)
+        self.run_assembler(source, rebuilt, exe=probe)
+        self.assertEqual(rebuilt.read_bytes(), NATIVE.read_bytes())
+        literal = self.work / 'float.asm'
+        literal.write_text('dq (-85.95224645e-39) + (-98.14005730e10)')
+        self.run_assembler(literal, 'float.bin', exe=probe)
+        self.assertEqual((self.work / 'float.bin').read_bytes(), struct.pack('<d', -981400573000.0))
+
+    def test_unicode_paths(self):
+        inc = self.work / '\u03b1 \u6e90'
+        inc.mkdir()
+        (inc / '\u03b2.inc').write_bytes(b'db 42')
+        source = self.work / '\U0001f600.asm'
+        source.write_text("include '\u03b2.inc'\n", encoding='utf-8')
+        dest = inc / '\u0432\u044b\u0445\u043e\u0434.bin'
+        self.run_assembler(source, dest, include=inc)
+        self.assertEqual(dest.read_bytes(), b'*')
+
+    def test_packages(self):
+        packages = ROOT / 'packages'
+        include = os.pathsep.join(map(str, [packages / 'x86/include', packages / 'utility']))
+        sources = sorted(packages.rglob('*.asm'))
+        self.assertGreaterEqual(len(sources), 42)
+        for src in sources:
+            with self.subTest(source=src.relative_to(packages)):
+                # PE resources also use %t separately from the file header.
+                init = ("include 'format/format.inc'" if src.parent.name == 'x32'
+                        else 'PE.Settings.Stamp = 0')
+                data, _ = self.compare(src, '-i', 'define %t 0', '-i', init, include=include)
+                if src.name == 'basecode.asm':
+                    (self.work / 'BASECODE.BIN').write_bytes(data)
+
+    def test_arithmetic(self):
+        rng = random.Random(17)
+        rand = rng.randrange
+        expressions = []
+        for op in ['+', '-', '*', '/', 'mod', 'xor', 'and', 'or', 'shl', 'shr']:
+            for i in range(450):
+                bits = 114 if i % 3 else 32
+                a = rand(-2**bits, 2**bits)
+                b = rand(112) if op in ('shl', 'shr') else rand(-2**112, 2**112)
+                expressions.append(f'dqq ({a}) {op} ({b})')
+        for op in ['+', '-', '*', '/']:
+            for _ in range(300):
+                a, b = (f'{rng.uniform(-100, 100):.8f}e{rand(-40, 40)}' for _ in range(2))
+                expressions.append(f'dq ({a}) {op} ({b})')
+        expressions.extend(f'dqq -({1 << i})' for i in range(250))
+        for _ in range(200):
+            expressions.append(f'dqq trunc ({rand(-10000, 10000)}.456e{rand(-10, 65)})')
+        source = self.work / 'arithmetic.asm'
+        source.write_text('\n'.join(expressions))
+        self.compare(source)
+
 
     def test_examples(self):
         sources = sorted((ROOT / 'core/examples').rglob('*.asm'))
@@ -74,6 +172,25 @@ class WindowsAMD64(unittest.TestCase):
         src.write_text("file 'input data':4093,8201\ndb 8000000 dup 5Ah\n")
         binary, _ = self.compare(src)
         self.assertEqual(binary, data[4093:12294] + b'Z' * 8000000)
+
+    def test_file_above_4g(self):
+        import ctypes
+        import msvcrt
+
+        with (self.work / 'sparse.bin').open('wb') as stream:
+            handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+            returned = ctypes.c_ulong()
+            # FSCTL_SET_SPARSE must succeed before extending the file.
+            if not ctypes.windll.kernel32.DeviceIoControl(
+                    handle, 0x900C4, None, 0, None, 0, ctypes.byref(returned), None):
+                self.skipTest('Sparse files unavailable on this volume')
+            stream.seek(2**32 - 4)
+            stream.write(b'abcdefghijk')
+        src = self.work / 'test.asm'
+        src.write_text("file 'sparse.bin':4294967294,6\n"
+                       "file 'sparse.bin':4294967298\n"
+                       "file 'sparse.bin':4294967292,7\n")
+        self.assertEqual(self.compare(src)[0], b'cdefghghijkabcdefg')
 
     def test_display_chunks(self):
         src = self.work / 'test.asm'

@@ -1,19 +1,22 @@
-; Windows AMD64 console host for the shared fasmg engine.
+; Windows AMD64 console host for the native AMD64 engine.
 include 'selfhost.inc'
 include '../../version.inc'
 
-PE.Settings.Stamp = +VERSION
+PE.Settings.Stamp = 0
 PE.Settings.Magic = 20Bh
 PE.Settings.Machine = IMAGE_FILE_MACHINE_AMD64
 PE.Settings.Characteristics = IMAGE_FILE_EXECUTABLE_IMAGE or IMAGE_FILE_LARGE_ADDRESS_AWARE or IMAGE_FILE_LINE_NUMS_STRIPPED or IMAGE_FILE_LOCAL_SYMS_STRIPPED
-PE.Settings.DllCharacteristics = IMAGE_DLLCHARACTERISTICS_NX_COMPAT
+PE.Settings.DllCharacteristics = IMAGE_DLLCHARACTERISTICS_NX_COMPAT or IMAGE_DLLCHARACTERISTICS_HIGH_ENTROPY_VA
 PE.Settings.Subsystem = IMAGE_SUBSYSTEM_WINDOWS_CUI
-PE.Settings.MajorSubsystemVersion = 6
+PE.Settings.MajorSubsystemVersion = 10
 PE.Settings.MinorSubsystemVersion = 0
-PE.Settings.ImageBase = 400000h
+PE.Settings.ImageBase = 140000000h
 format binary as 'exe'
 include '../../../examples/x86/include/format/pe.inc'
 use64
+namespace PE
+ store 10 at PE:OptionalHeader.MajorOperatingSystemVersion
+end namespace
 entry start
 stack 100000h,1000h
 
@@ -29,7 +32,7 @@ section '.text' code readable executable
 	mov	bl,al
 	cmp	[no_logo],0
 	jne	logo_ok
-	mov	esi,_logo
+	lea	rsi,[_logo]
 	xor	ecx,ecx
 	call	display_string
       logo_ok:
@@ -38,20 +41,45 @@ section '.text' code readable executable
 
 	xor	al,al
 	movzx	ecx,[verbosity_level]
-	jecxz	init
+	jrcxz	init
 	or	al,TRACE_ERROR_STACK
-	dec	ecx
+	dec	rcx
 	jz	init
 	or	al,TRACE_DISPLAY
   init:
 	call	assembly_init
 
-	winapi	GetTickCount
-	mov	[timer],eax
+    if defined VERIFY_HIGH_ADDRESSES
+	; Verify both the loader relocation and a live pointer graph.
+	lea	rax,[start]
+	mov	rdx,PE.Settings.ImageBase + RVA start
+	cmp	rax,rdx
+	je	verification_failed
+	shr	rax,32
+	jz	verification_failed
+	mov	rax,[root_namespace]
+	shr	rax,32
+	jz	verification_failed
+	mov	rax,[operator_table]
+	mov	rax,[rax+'+'*8]
+	mov	rax,[rax+ValueDefinition.value]
+	lea	rdx,[calculate_add]
+	cmp	rax,rdx
+	je	verification_passed
+      verification_failed:
+	winapi	ExitProcess,4
+      verification_passed:
+	; Exercise the float converter with a dirty second scratch record.
+	mov	rax,[temporary_floats]
+	mov	[rax+sizeof.FloatData+FloatData.attributes],FLOAT_INDETERMINATE
+    end if
+
+	winapi	GetTickCount64
+	mov	[timer],rax
 
   assemble:
-	mov	esi,[initial_commands]
-	mov	edx,[source_path]
+	mov	rsi,[initial_commands]
+	mov	rdx,[source_path]
 	call	assembly_pass
 	jc	assembly_done
 
@@ -61,13 +89,13 @@ section '.text' code readable executable
 
 	call	show_display_data
 
-	mov	esi,_error_prefix
+	lea	rsi,[_error_prefix]
 	xor	ecx,ecx
 	call	display_error_string
-	mov	esi,_code_cannot_be_generated
+	lea	rsi,[_code_cannot_be_generated]
 	xor	ecx,ecx
 	call	display_error_string
-	mov	esi,_message_suffix
+	lea	rsi,[_message_suffix]
 	xor	ecx,ecx
 	call	display_error_string
 
@@ -86,39 +114,39 @@ section '.text' code readable executable
 	xor	edx,edx
 	call	itoa
 	call	display_string
-	mov	esi,_passes
+	lea	rsi,[_passes]
 	cmp	[current_pass],1
 	jne	display_passes_suffix
-	mov	esi,_pass
+	lea	rsi,[_pass]
       display_passes_suffix:
 	xor	ecx,ecx
 	call	display_string
-	winapi	GetTickCount
-	sub	eax,[timer]
+	winapi	GetTickCount64
+	sub	rax,[timer]
 	xor	edx,edx
-	add	eax,50
+	add	rax,50
 	mov	ecx,1000
-	div	ecx
-	mov	ebx,eax
-	mov	eax,edx
+	div	rcx
+	mov	rbx,rax
+	mov	rax,rdx
 	xor	edx,edx
 	mov	ecx,100
-	div	ecx
-	mov	[timer],eax
-	xchg	eax,ebx
+	div	rcx
+	mov	[tenths],eax
+	xchg	rax,rbx
 	or	ebx,eax
 	jz	display_output_length
 	xor	edx,edx
 	call	itoa
 	call	display_string
-	mov	esi,_message_suffix
+	lea	rsi,[_message_suffix]
 	mov	ecx,1
 	call	display_string
-	mov	eax,[timer]
+	mov	eax,[tenths]
 	xor	edx,edx
 	call	itoa
 	call	display_string
-	mov	esi,_seconds
+	lea	rsi,[_seconds]
 	xor	ecx,ecx
 	call	display_string
       display_output_length:
@@ -127,22 +155,22 @@ section '.text' code readable executable
 	call	itoa
 	call	display_string
 	pop	rdx rax
-	mov	esi,_bytes
+	lea	rsi,[_bytes]
 	cmp	eax,1
 	jne	display_bytes_suffix
-	test	edx,edx
+	test	rdx,rdx
 	jnz	display_bytes_suffix
-	mov	esi,_byte
+	lea	rsi,[_byte]
       display_bytes_suffix:
 	xor	ecx,ecx
 	call	display_string
-	mov	esi,_new_line
+	lea	rsi,[_new_line]
 	xor	ecx,ecx
 	call	display_string
       summary_done:
 
-	mov	ebx,[source_path]
-	mov	edi,[output_path]
+	mov	rbx,[source_path]
+	mov	rdi,[output_path]
 	call	write_output_file
 	jc	write_failed
 
@@ -159,32 +187,32 @@ section '.text' code readable executable
 	winapi	ExitProcess,2
 
   write_failed:
-	mov	ebx,_write_failed
+	lea	rbx,[_write_failed]
 	jmp	fatal_error
 
   out_of_memory:
-	mov	ebx,_out_of_memory
+	lea	rbx,[_out_of_memory]
 	jmp	fatal_error
 
   fatal_error:
 
-	mov	esi,_error_prefix
+	lea	rsi,[_error_prefix]
 	xor	ecx,ecx
 	call	display_error_string
-	mov	esi,ebx
+	mov	rsi,rbx
 	xor	ecx,ecx
 	call	display_error_string
-	mov	esi,_message_suffix
+	lea	rsi,[_message_suffix]
 	xor	ecx,ecx
 	call	display_error_string
 
 ; Allocation may have failed before assembly_init completed. Windows
-; reclaims the arenas and any open files when the process exits.
+; reclaims the heap and any open files when the process exits.
 	winapi	ExitProcess,3
 
   display_usage_information:
 
-	mov	esi,_usage
+	lea	rsi,[_usage]
 	xor	ecx,ecx
 	call	display_string
 
@@ -192,30 +220,23 @@ section '.text' code readable executable
 
   get_arguments:
 	xor	eax,eax
-	mov	[initial_commands],eax
-	mov	[source_path],eax
-	mov	[output_path],eax
+	mov	[initial_commands],rax
+	mov	[source_path],rax
+	mov	[output_path],rax
 	mov	[no_logo],al
 	mov	[verbosity_level],al
 	mov	[maximum_number_of_passes],100
 	mov	[maximum_number_of_errors],1
 	mov	[maximum_depth_of_stack],10000
-	winapi	GetCommandLine
-; The OS string may be above 4 GiB. Copy it before parsing with ESI.
-; The parser writes at most one byte per input byte, in place.
-	mov	rsi,rax
-	mov	rdi,rax
-	or	ecx,-1
-	xor	al,al
-	repne	scasb
-	not	ecx
-	push	rcx
-	call	malloc
-	pop	rcx
-	mov	edi,eax
-	rep	movsb
-	mov	esi,eax
-	mov	edi,eax
+	winapi	GetCommandLineW
+; Keep source text and token paths byte-oriented. Windows supplies
+; at most 32768 UTF-16 code units, each using up to three UTF-8 bytes.
+	mov	r8,rax
+	lea	rsi,[command_line]
+	mov	rdi,rsi
+	winapi	WideCharToMultiByte,CP_UTF8,0,r8,-1,rdi,COMMAND_CAPACITY,0,0
+	test	eax,eax
+	jz	error_in_arguments
     get_argument:
 	xor	ah,ah
       read_character:
@@ -232,12 +253,12 @@ section '.text' code readable executable
 	xor	al,al
 	stosb
     find_next_argument:
-	mov	al,[esi]
+	mov	al,[rsi]
 	test	al,al
 	jz	no_more_arguments
 	cmp	al,20h
 	jne	next_argument_found
-	inc	esi
+	inc	rsi
 	jmp	find_next_argument
     switch_quote:
 	xor	ah,1
@@ -255,10 +276,10 @@ section '.text' code readable executable
 	or	al,-1
 	retn
     get_source_path:
-	mov	[source_path],edi
+	mov	[source_path],rdi
 	jmp	get_argument
     get_output_path:
-	mov	[output_path],edi
+	mov	[output_path],rdi
 	jmp	get_argument
     no_more_arguments:
 	cmp	[source_path],0
@@ -267,7 +288,7 @@ section '.text' code readable executable
 	stosb
 	retn
     get_option:
-	inc	esi
+	inc	rsi
 	lodsb
 	cmp	al,'e'
 	je	set_errors_limit
@@ -295,7 +316,7 @@ section '.text' code readable executable
 	jne	error_in_arguments
     set_no_logo:
 	or	[no_logo],-1
-	mov	al,[esi]
+	mov	al,[rsi]
 	cmp	al,20h
 	je	find_next_argument
 	test	al,al
@@ -311,31 +332,31 @@ section '.text' code readable executable
     set_errors_limit:
 	call	get_option_value
 	jc	error_in_arguments
-	test	edx,edx
+	test	rdx,rdx
 	jz	error_in_arguments
 	mov	[maximum_number_of_errors],edx
 	jmp	find_next_argument
     set_recursion_limit:
 	call	get_option_value
 	jc	error_in_arguments
-	test	edx,edx
+	test	rdx,rdx
 	jz	error_in_arguments
 	mov	[maximum_depth_of_stack],edx
 	jmp	find_next_argument
     set_passes_limit:
 	call	get_option_value
 	jc	error_in_arguments
-	test	edx,edx
+	test	rdx,rdx
 	jz	error_in_arguments
 	mov	[maximum_number_of_passes],edx
 	jmp	find_next_argument
     get_option_value:
 	xor	eax,eax
-	mov	edx,eax
+	mov	rdx,rax
       find_option_value:
-	cmp	byte [esi],20h
+	cmp	byte [rsi],20h
 	jne	get_option_digit
-	inc	esi
+	inc	rsi
 	jmp	find_option_value
       get_option_digit:
 	lodsb
@@ -353,7 +374,7 @@ section '.text' code readable executable
 	jc	invalid_option_value
 	jmp	get_option_digit
       option_value_ok:
-	dec	esi
+	dec	rsi
 	clc
 	ret
       invalid_option_value:
@@ -362,55 +383,56 @@ section '.text' code readable executable
     insert_initial_command:
 	push	rdi
       find_command_segment:
-	cmp	byte [esi],20h
+	cmp	byte [rsi],20h
 	jne	command_segment_found
-	inc	esi
+	inc	rsi
 	jmp	find_command_segment
       command_segment_found:
 	xor	ah,ah
-	cmp	byte [esi],22h
+	cmp	byte [rsi],22h
 	jne	measure_command_segment
-	inc	esi
+	inc	rsi
 	inc	ah
       measure_command_segment:
-	mov	ebx,esi
+	mov	rbx,rsi
       scan_command_segment:
-	mov	ecx,esi
-	mov	al,[esi]
+	mov	rcx,rsi
+	mov	al,[rsi]
 	test	al,al
 	jz	command_segment_measured
 	cmp	ax,20h
 	je	command_segment_measured
 	cmp	ax,22h
 	je	command_segment_measured
-	inc	esi
+	inc	rsi
 	cmp	al,22h
 	jne	scan_command_segment
       command_segment_measured:
-	sub	ecx,ebx
-	mov	edi,[initial_commands]
-	lea	eax,[ecx+2]
-	test	edi,edi
+	sub	rcx,rbx
+	mov	rdi,[initial_commands]
+	lea	rax,[rcx+2]
+	test	rdi,rdi
 	jz	allocate_initial_commands_buffer
 	mov	edx,[initial_commands_length]
-	add	edi,edx
-	add	eax,edx
+	add	rdi,rdx
+	add	rax,rdx
 	cmp	eax,[initial_commands_maximum_length]
 	ja	grow_initial_commands_buffer
       copy_initial_command:
-	xchg	esi,ebx
+	xchg	rsi,rbx
 	rep	movsb
-	mov	esi,ebx
-	sub	edi,[initial_commands]
+	mov	rsi,rbx
+	sub	rdi,[initial_commands]
 	mov	[initial_commands_length],edi
-	mov	al,[esi]
+	mov	al,[rsi]
 	test	al,al
 	jz	initial_command_ready
 	cmp	al,20h
 	jne	command_segment_found
       initial_command_ready:
-	mov	edi,[initial_commands]
-	add	edi,[initial_commands_length]
+	mov	rdi,[initial_commands]
+	mov	r10d,[initial_commands_length]
+	add	rdi,r10
 	mov	ax,0Ah
 	stosw
 	inc	[initial_commands_length]
@@ -418,67 +440,78 @@ section '.text' code readable executable
 	jmp	find_next_argument
       allocate_initial_commands_buffer:
 	push	rcx
-	mov	ecx,eax
+	mov	rcx,rax
 	call	malloc
-	mov	[initial_commands],eax
+	mov	[initial_commands],rax
 	mov	[initial_commands_maximum_length],ecx
-	mov	edi,eax
+	mov	rdi,rax
 	pop	rcx
 	jmp	copy_initial_command
       grow_initial_commands_buffer:
 	push	rcx
-	mov	ecx,eax
-	mov	eax,[initial_commands]
+	mov	rcx,rax
+	mov	rax,[initial_commands]
 	call	realloc
-	mov	[initial_commands],eax
+	mov	[initial_commands],rax
 	mov	[initial_commands_maximum_length],ecx
-	mov	edi,eax
-	add	edi,[initial_commands_length]
+	mov	rdi,rax
+	mov	r10d,[initial_commands_length]
+	add	rdi,r10
 	pop	rcx
 	jmp	copy_initial_command
 
-  use32on64
-
-  include '../../malloc.inc'
-  include '../../symbols.inc'
-  include '../../assembler.inc'
-  include '../../expressions.inc'
-  include '../../conditions.inc'
-  include '../../floats.inc'
-  include '../../directives.inc'
-  include '../../calm.inc'
-  include '../../errors.inc'
-  include '../../map.inc'
-  include '../../reader.inc'
-  include '../../output.inc'
-  include '../../console.inc'
+  include '../../amd64/symbols.inc'
+  include '../../amd64/assembler.inc'
+  include '../../amd64/expressions.inc'
+  include '../../amd64/conditions.inc'
+  include '../../amd64/floats.inc'
+  include '../../amd64/directives.inc'
+  include '../../amd64/calm.inc'
+  include '../../amd64/errors.inc'
+  include '../../amd64/map.inc'
+  include '../../amd64/reader.inc'
+  include '../../amd64/output.inc'
+  include '../../amd64/console.inc'
 
 section '.bss' readable writeable
 
-  include '../../variables.inc'
+  include '../../amd64/variables.inc'
 
-  source_path dd ?
-  output_path dd ?
+  source_path dq ?
+  output_path dq ?
   maximum_number_of_passes dd ?
 
-  initial_commands dd ?
+  initial_commands dq ?
   initial_commands_length dd ?
   initial_commands_maximum_length dd ?
 
   align 16
-  region MEMORY_BASIC_INFORMATION
+  memory dq ?
   stdout dq ?
   stderr dq ?
   timestamp dq ?
   file_position dq ?
   transferred dd ?
-  malloc_freelist dd ?
+  wide_path rw PATH_CAPACITY
+  command_line rb COMMAND_CAPACITY
 
-  timer dd ?
+  timer dq ?
+  tenths dd ?
   verbosity_level db ?
   no_logo db ?
 
+section '.data' data readable writeable
+  security_cookie dq 02B992DDFA232h
+
 section '.rdata' data readable
+  ; IMAGE_LOAD_CONFIG_DIRECTORY64 through SEHandlerCount.
+  data 10
+    dd 70h
+    db 54h dup 0
+    dq security_cookie
+    dq 0,0
+  end data
+
 
 data import
 
@@ -486,22 +519,26 @@ data import
 
 	import kernel32,\
 	       CloseHandle,'CloseHandle',\
-	       CreateFile,'CreateFileA',\
+	       CreateFile2,'CreateFile2',\
 	       ExitProcess,'ExitProcess',\
-	       GetCommandLine,'GetCommandLineA',\
-	       GetEnvironmentVariable,'GetEnvironmentVariableA',\
+	       GetCommandLineW,'GetCommandLineW',\
+	       GetEnvironmentVariableW,'GetEnvironmentVariableW',\
 	       GetStdHandle,'GetStdHandle',\
-	       GetSystemTimeAsFileTime,'GetSystemTimeAsFileTime',\
-	       GetTickCount,'GetTickCount',\
+	       GetSystemTimePreciseAsFileTime,'GetSystemTimePreciseAsFileTime',\
+	       GetTickCount64,'GetTickCount64',\
 	       ReadFile,'ReadFile',\
 	       SetFilePointerEx,'SetFilePointerEx',\
-	       VirtualAlloc,'VirtualAlloc',\
+	       GetProcessHeap,'GetProcessHeap',\
 	       WriteFile,'WriteFile',\
-	       VirtualQuery,'VirtualQuery'
+	       HeapAlloc,'HeapAlloc',\
+	       HeapReAlloc,'HeapReAlloc',\
+	       HeapFree,'HeapFree',\
+	       WideCharToMultiByte,'WideCharToMultiByte',\
+	       MultiByteToWideChar,'MultiByteToWideChar'
 
 end data
 
-  _logo db 'flat assembler  version g.',VERSION,' (Windows AMD64)',13,10,0
+  _logo db 'flat assembler  version g.',VERSION,' (Windows x64)',13,10,0
 
   _usage db 'Usage: fasmg source [output]',13,10
 	 db 'Optional settings:',13,10
@@ -524,5 +561,25 @@ end data
   _out_of_memory db 'not enough memory to complete the assembly',0
   _code_cannot_be_generated db 'could not generate code within the allowed number of passes',0
 
-  include '../../tables.inc'
+  include '../../amd64/tables.inc'
   include '../../messages.inc'
+
+; Single language-neutral RT_MANIFEST. Fixed directory timestamps
+; keep the native build identical across different invocations.
+section '.rsrc' resource data readable
+  root_directory:
+    dd 0,0,0,1 shl 16
+    dd 24,80000000h + type_directory - root_directory
+  type_directory:
+    dd 0,0,0,1 shl 16
+    dd 1,80000000h + language_directory - root_directory
+  language_directory:
+    dd 0,0,0,1 shl 16
+    dd 0,manifest_entry - root_directory
+  manifest_entry:
+    dd RVA manifest,manifest_end - manifest,65001,0
+  manifest:
+    file 'fasmg.manifest'
+  manifest_end:
+
+section '.reloc' fixups data readable discardable
