@@ -14,6 +14,9 @@ with Win32x64](#win32x64-and-memory-layout). The current build also
 uses [stable workspaces](#stable-workspaces-and-cache-lines), bounded
 file views and CPU dispatch for two variable-length operations.
 
+A [second audit](limits-and-hosts.md) covers the limits compared with the
+32-bit core, Linux and UEFI hosts, later defects and newer timings.
+
 ## Source layout and synchronization
 
 [The native tree](../x86_64) contains the AMD64 counterparts of the
@@ -420,7 +423,8 @@ integer definitions favored three levels of 64 slots. The 32-slot tree
 has more collisions. On a follow-up run caching the full hash in four
 bytes of existing padding reduced two 32-slot runs from 0.373 and
 0.391 s to 0.349 and 0.353 s. The old four-exchange build took 0.337 s.
-Revisit the fanout for projects with very large flat namespaces.
+Slots with a long list of names are now [split on demand](limits-and-hosts.md#changes-in-this-round),
+so the fanout of large flat namespaces no longer needs a compromise.
 
 ## Earlier optimization experiments
 
@@ -712,15 +716,14 @@ py -3 tests\hang_suite.py 'C:\git\!bitRAKE\odd_tests\hang-suite'
 The two AMD64 executables have distinct image requirements. `build.ps1`
 checks each before accepting a self-build. A temporary copy of the
 tracked files alone reproduced both executables from Win32. Each AMD64
-host also rebuilt the other, with identical results. The native file has 72,775
-bytes in its code section and the Win32x64 file has 67,122.
+host also rebuilt the other, with identical results.
 
 | Image | Bytes | SHA-256 |
 | --- | ---: | --- |
-| `fasmg.exe` | 84,480 | `46FA2BD32EFD27D684F56D0932953B435E8FCD30F3318903420465AAB6B1845F` |
+| `fasmg.exe` | 84,992 | `008E5073C1A7691CC66002A7EA62432A88392EFD5AF834E469B39313512F591B` |
 | `fasmg-win32x64.exe` | 73,728 | `F7EA44E8CC3462E184E0397AE1602A87FC7FA08C899B19E192131B4D8A3733E4` |
 
-* [win64.py](../../tests/win64.py) passed 25 native groups and 17
+* [win64.py](../../tests/win64.py) passed 31 native groups and 17
   Win32x64 groups. Both hosts assembled five host sources, the bundled
   examples, arithmetic and collision tests. The native run included
   `FASMG_TEST_LARGE_PAGES=1`, exercising the transition from a small

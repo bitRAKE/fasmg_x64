@@ -3275,19 +3275,24 @@ calm_emit:
 	cmp	al,EXPR_STRING
 	je	calm_emit_string
 	cmp	al,EXPR_NUMBER
-	jne	calm_invalid_argument
+	jne	calm_emit_invalid
 	mov	ecx,[data_unit_length]
 	call	fit_value
 	jnc	calm_execution_unit
+    calm_emit_does_not_fit:
+	call	clear_data_unit
     calm_emit_out_of_range:
 	lea	rdx,[_value_out_of_range]
 	call	register_error
 	jmp	calm_execution_unit
+    calm_emit_invalid:
+	call	clear_data_unit
+	jmp	calm_invalid_argument
     calm_emit_string:
 	mov	eax,[data_unit_length]
 	mov	ecx,[rdx]
 	sub	rax,rcx
-	jc	calm_emit_out_of_range
+	jc	calm_emit_does_not_fit
 	xchg	rsi,rdx
 	add	rsi,4
 	rep	movsb

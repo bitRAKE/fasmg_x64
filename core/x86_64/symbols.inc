@@ -10,7 +10,10 @@ struct SymbolTree_Root
       ; root_node SymbolTree_Node
 ends
 
-; The low bit corresponds to branches[0]. Entries are append-only.
+; The low bit corresponds to branches[0]. Slots are never vacated.
+; A slot on the last regular level holds a list of SymbolTree_Foliage.
+; When the list gets long it is replaced with a pointer to another
+; SymbolTree_Node, marked with TREE_DEEPER_NODE in its lowest bit.
 struct SymbolTree_Node
 	branches rq 1 shl TREE_NODE_BITS
 	occupied dq ?
@@ -68,6 +71,9 @@ assert sizeof.ValueDefinition mod 8 = 0
 TREE_HEIGHT = 3
 TREE_NODE_BITS = 5
 assert 1 shl TREE_NODE_BITS <= 64
+TREE_DEEPER_NODE = 1
+TREE_MAXIMUM_HEIGHT = 32 / TREE_NODE_BITS
+TREE_CROWDED_SLOT = 8	; foliage list length that calls for another level
 
 FNV_PRIME = 16777619
 FNV_OFFSET = 2166136261
@@ -304,6 +310,12 @@ scan_namespace:
 	jz	unregistered_hash
 	mov	rbx,r10
     end repeat
+    examine_slot:
+	; RBX is either a foliage list or a marked pointer to a node that
+	; consumes the next hash bits. R9 counts rejected list entries.
+	xor	r9d,r9d
+	test	bl,TREE_DEEPER_NODE
+	jnz	scan_deeper_node
     scan_foliage_branches:
 	; Reject different full hashes before fetching name bytes. Equal
 	; hashes still require a key comparison, including both abstract IDs.
@@ -348,6 +360,7 @@ scan_namespace:
 	mov	rcx,[rbx+SymbolTree_Foliage.name_length]
 	sub	rsi,rcx
     next_foliage_branch:
+	inc	r9d
 	mov	rax,[rbx+SymbolTree_Foliage.next]
 	test	rax,rax
 	jz	unregistered_name
@@ -418,9 +431,24 @@ scan_namespace:
 	jnz	attach_symbol_leaf
 	xor	ebx,ebx
 	jmp	no_defined_symbol_found
+    scan_deeper_node:
+	dec	rbx
+	assert	TREE_DEEPER_NODE = 1
+	mov	eax,edx
+	and	eax,(1 shl TREE_NODE_BITS)-1
+	shr	edx,TREE_NODE_BITS
+	mov	r10,[rbx+rax*8]
+	mov	edi,1
+	test	r10,r10
+	jz	unregistered_hash
+	mov	rbx,r10
+	jmp	examine_slot
     unregistered_name:
 	cmp	[symbol_required],0
 	je	name_not_found
+	cmp	r9d,TREE_CROWDED_SLOT
+	jae	split_crowded_slot
+    extend_foliage_list:
 	push	r8 rcx
 	lea	rbx,[rbx+SymbolTree_Foliage.next]
 	jmp	attach_foliage_branch
@@ -479,6 +507,61 @@ scan_namespace:
 	mov	[rbx+SymbolTree_Foliage.name_data],rsi
 	lea	rbx,[rbx+sizeof.SymbolTree_Foliage]
 	jmp	fill_new_symbol_leaf
+    split_crowded_slot:
+	; Distribute the list over a new node and repeat the search. Names
+	; with equal hashes cannot be separated and stay in one list.
+	push	rcx rsi rbx
+	mov	rbx,[symbol_root]
+	mov	esi,TREE_HEIGHT
+	test	[rbx+SymbolTree_Root.attributes],SYMTREE_LOCAL
+	jz	regular_height_known
+	mov	esi,1
+      regular_height_known:
+	add	rbx,sizeof.SymbolTree_Root
+	mov	edx,r8d
+	xor	ecx,ecx
+      find_crowded_slot:
+	; ECX = number of hash bits used, ESI = regular levels remaining
+	mov	eax,edx
+	and	eax,(1 shl TREE_NODE_BITS)-1
+	shr	edx,TREE_NODE_BITS
+	add	ecx,TREE_NODE_BITS
+	lea	rdi,[rbx+rax*8]
+	mov	rbx,[rdi]
+	dec	esi
+	jg	find_crowded_slot
+	test	bl,TREE_DEEPER_NODE
+	jz	crowded_slot_found
+	dec	rbx
+	jmp	find_crowded_slot
+      crowded_slot_found:
+	cmp	ecx,TREE_MAXIMUM_HEIGHT*TREE_NODE_BITS
+	jae	slot_not_divisible
+	push	r8 rcx
+	mov	ecx,sizeof.SymbolTree_Node
+	call	create_tree_element
+	pop	rcx r8
+	lea	rdx,[rax+TREE_DEEPER_NODE]
+	mov	[rdi],rdx
+      distribute_foliage:
+	mov	edx,[rbx+SymbolTree_Foliage.name_hash]
+	shr	edx,cl
+	and	edx,(1 shl TREE_NODE_BITS)-1
+	bts	[rax+SymbolTree_Node.occupied],rdx
+	mov	rsi,[rax+rdx*8]
+	mov	[rax+rdx*8],rbx
+	mov	rdi,[rbx+SymbolTree_Foliage.next]
+	mov	[rbx+SymbolTree_Foliage.next],rsi
+	mov	rbx,rdi
+	test	rbx,rbx
+	jnz	distribute_foliage
+	pop	rbx rsi rcx
+	mov	rbx,[symbol_root]
+	mov	edx,r8d
+	jmp	scan_namespace
+      slot_not_divisible:
+	pop	rbx rsi rcx
+	jmp	extend_foliage_list
     attach_symbol_leaf:
 	push	rcx
 	mov	ecx,sizeof.SymbolTree_Leaf
@@ -507,12 +590,13 @@ scan_namespace:
 	add	rbx,sizeof.SymbolTree_Root
 	mov	eax,edx
 	and	eax,(1 shl TREE_NODE_BITS)-1
+	shr	edx,TREE_NODE_BITS
 	mov	r10,[rbx+rax*8]
 	mov	edi,1
 	test	r10,r10
 	jz	unregistered_hash
 	mov	rbx,r10
-	jmp	scan_foliage_branches
+	jmp	examine_slot
 
 get_abstract_symbol:
 ; in:
@@ -1137,6 +1221,64 @@ remove_value_definition:
 	stc
 	retn
 
+copy_bytes:
+; in: rsi - source, rdi - destination, rcx = length
+; out: rsi, rdi advanced past the copied bytes, rcx = 0
+; preserves: rax, rbx, rdx
+; note:
+;  Most values take a few bytes, where the startup of REP MOVSB dominates.
+;  The last unit overlaps the previous one and no access leaves the given
+;  range. Source and destination must not overlap.
+	cmp	rcx,16
+	jae	copy_vectors
+	cmp	ecx,8
+	jae	copy_two_qwords
+	cmp	ecx,4
+	jae	copy_two_dwords
+	jrcxz	bytes_copied
+	movzx	r10d,byte [rsi+rcx-1]
+	cmp	ecx,1
+	je	copy_last_byte
+	movzx	r11d,word [rsi]
+	mov	[rdi],r11w
+      copy_last_byte:
+	mov	[rdi+rcx-1],r10b
+	jmp	bytes_copied
+    copy_two_dwords:
+	mov	r10d,[rsi]
+	mov	r11d,[rsi+rcx-4]
+	mov	[rdi],r10d
+	mov	[rdi+rcx-4],r11d
+	jmp	bytes_copied
+    copy_two_qwords:
+	mov	r10,[rsi]
+	mov	r11,[rsi+rcx-8]
+	mov	[rdi],r10
+	mov	[rdi+rcx-8],r11
+      bytes_copied:
+	add	rsi,rcx
+	add	rdi,rcx
+	xor	ecx,ecx
+	retn
+    copy_vectors:
+	cmp	rcx,128
+	ja	copy_long_data
+	movdqu	xmm1,[rsi+rcx-16]
+	lea	r11,[rdi+rcx-16]
+      copy_vector:
+	movdqu	xmm0,[rsi]
+	movdqu	[rdi],xmm0
+	add	rsi,16
+	add	rdi,16
+	sub	ecx,16
+	cmp	ecx,16
+	ja	copy_vector
+	movdqu	[r11],xmm1
+	jmp	bytes_copied
+    copy_long_data:
+	rep	movsb
+	retn
+
 assign_value:
 ; in:
 ;  rbx - SymbolTree_Leaf
@@ -1191,7 +1333,7 @@ assign_value:
 	test	rsi,rsi
 	jz	value_written
 	mov	ecx,[rdx+ValueDefinition.value_length]
-	rep	movsb
+	call	copy_bytes
     value_written:
 	retn
     write_plain_value:
@@ -1362,14 +1504,14 @@ detect_mispredictions:
 	and	[rbx+SymbolTree_Root.flags],not NAMESPACE_LABEL_FORWARDING
 	; Reserve enough for a full tree even for a local namespace.
 	mov	rax,[tree_stack_end]
-	sub	rax,TREE_HEIGHT*16+32
+	sub	rax,TREE_MAXIMUM_HEIGHT*16+32
 	cmp	rdx,rax
 	jbe	tree_stack_prepared
 	mov	rax,[tree_stack_base]
 	sub	rdx,rax
 	mov	rcx,[tree_stack_end]
 	sub	rcx,rax
-	add	rcx,TREE_HEIGHT*16+32
+	add	rcx,TREE_MAXIMUM_HEIGHT*16+32
 	push	rdx
 	call	grow_stack
 	pop	rdx
@@ -1378,7 +1520,8 @@ detect_mispredictions:
 	add	rax,rcx
 	mov	[tree_stack_end],rax
     tree_stack_prepared:
-	; CL counts levels left, CH is this namespace's total depth.
+	; CL counts regular levels left, CH is this namespace's regular depth.
+	; CL becomes negative inside of nodes that replaced crowded lists.
 	mov	ecx,TREE_HEIGHT*101h
 	test	[rbx+SymbolTree_Root.attributes],SYMTREE_LOCAL
 	jz	browse_root_node
@@ -1395,8 +1538,20 @@ detect_mispredictions:
 	jz	node_finished
 	btr	rdi,rax
 	mov	rsi,[rbx+rax*8]
+	; The walk is limited by memory latency. Request the next entry,
+	; both lines of it, while this one is processed.
+	bsf	r10,rdi
+	jz	last_branch_in_node
+	mov	r10,[rbx+r10*8]
+	prefetcht0 [r10]
+	prefetcht0 [r10+64]
+      last_branch_in_node:
 	test	cl,cl
-	jnz	deeper_node
+	jg	deeper_node
+	test	sil,TREE_DEEPER_NODE
+	jz	browse_foliage
+	dec	rsi
+	jmp	deeper_node
     browse_foliage:
 	mov	rax,[rsi+SymbolTree_Foliage.child_namespace]
 	test	rax,rax

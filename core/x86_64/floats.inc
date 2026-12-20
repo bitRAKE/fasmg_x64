@@ -850,12 +850,12 @@ fit_float:
 	cmp	ecx,16
 	je	quadruple_precision
 	lea	rdx,[_invalid_value]
-	call	register_error
-	retn
+	call	clear_data_unit
+	jmp	register_error
     float_out_of_range:
 	lea	rdx,[_value_out_of_range]
-	call	register_error
-	retn
+	call	clear_data_unit
+	jmp	register_error
     zero_float:
 	dec	ecx
 	xor	al,al

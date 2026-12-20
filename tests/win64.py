@@ -511,6 +511,112 @@ class WindowsAMD64(WindowsHost, unittest.TestCase):
                 self.run_assembler(src, 'address.bin')
                 self.assertEqual((self.work / 'address.bin').read_bytes(), b'*')
 
+    def check_values(self, lines, expected, exe=None, code=0):
+        """Assemble lines and compare the output with signed 16-byte values."""
+        src = self.work / 'values.asm'
+        out = self.work / 'values.bin'
+        src.write_text('\n'.join(lines) + '\n')
+        self.run_assembler(src, out, exe=exe, code=code)
+        self.assertEqual(out.read_bytes(),
+                         b''.join(v.to_bytes(16, 'little', signed=True) for v in expected))
+
+    def test_division_with_long_divisor(self):
+        # A zero dividend used to send the search for its top byte in front
+        # of the buffer. The 32-bit core does not terminate on these either.
+        rng = random.Random(4)
+        pairs = [(0, d) for d in (1 << 32, (1 << 32) + 1, -(1 << 40), (1 << 96) - 1)]
+        for _ in range(300):
+            d = rng.getrandbits(rng.choice([33, 40, 63, 64, 65, 96])) | 1 << 32
+            n = rng.choice([0, 1, d - 1, d, d + 1, d * 3, rng.getrandbits(120)])
+            pairs.append((rng.choice([-n, n]), rng.choice([-d, d])))
+        lines, expected = [], []
+        for n, d in pairs:
+            q = abs(n) // abs(d) * (1 if (n < 0) == (d < 0) else -1)
+            lines.append(f'ddq ({n}) / ({d}), ({n}) mod ({d})')
+            expected += [q, n - q * d]
+        self.check_values(lines, expected)
+
+        # The remainder decides whether a polynomial coefficient is divisible.
+        self.check_values(['element e', 'x = (e*(6 shl 70) + (4 shl 70)) / (2 shl 70)',
+                           'y = (e*(6 shl 70)) / (-(2 shl 70))', 'ddq x scale 1, x scale 0, y scale 1'],
+                          [3, 2, -3])
+        src = self.work / 'remainder.asm'
+        src.write_text('element e\nx = (e*(3 shl 70)) / (2 shl 70)\n')
+        result = self.run_assembler(src, code=2)
+        self.assertIn(b'cannot subdivide variable term', result.stderr)
+
+    def test_value_workspace_accounting(self):
+        # Duplicated expressions accumulate values until the line ends. Both
+        # forms advanced the cursor too far and ran past the workspace.
+        for count in (15, 16, 24, 200, 300, 5000):
+            with self.subTest(count=count):
+                src = self.work / 'values.asm'
+                src.write_text(f'db 1\nrb 2\ndb 5\ndb {count} dup (not 0, $% and 255, (-$%%) and 255)\n')
+                self.compare(src)
+
+    def test_base_address_while_area_moves(self):
+        # $$ is stored in front of the data whose block moves as it grows.
+        for base in ('5', '-5', '1 shl 100', '1 shl 2000'):
+            for count in (0, 1, 8, 100, 5000):
+                with self.subTest(base=base, count=count):
+                    src = self.work / 'base.asm'
+                    src.write_text(f'org {base}\ndb {count} dup 1\n'
+                                   'emit 300: $$\nemit 300: $$, $\n'
+                                   'calminstruction item\n emit 600, $$\nend calminstruction\nitem\n'
+                                   'assert $$ = ' + base + '\n')
+                    data, _ = self.compare(src)
+                    value = eval(base.replace('shl', '<<'))
+                    self.assertEqual(data[count:count+300], value.to_bytes(300, 'little', signed=True))
+
+    def test_offsets_past_2g(self):
+        # The 32-bit core sign-extends an offset once it reaches 2 GiB.
+        for offset in (0x7fffffff, 0x80000000, 0xfffffff0):
+            for base in (0, -5, 1 << 40):
+                with self.subTest(offset=offset, base=base):
+                    self.check_values(['virtual at ' + str(base), f'rb {offset}', 'here:', 'x = $',
+                                       'end virtual', 'ddq here, x'], [base + offset] * 2)
+
+    def test_crowded_namespaces(self):
+        # Lists that outgrow a slot are split, both below the regular levels
+        # of a namespace and below the single level of a local one.
+        src = self.work / 'crowded.asm'
+        src.write_text('macro many n\n repeat n, i:0\n  local x#i\n  x#i = i*3\n end repeat\n'
+                       ' repeat n, i:0\n  dw x#i\n end repeat\nend macro\nmany 3000\nmany 40\n'
+                       'repeat 150000, i:0\n s#i = i\nend repeat\n'
+                       'repeat 150000, i:0\n dd s#i\nend repeat\n'
+                       'repeat 3000, i:0\n dd later#i, later#i.inner\nend repeat\n'
+                       'repeat 3000, i:0\n later#i = i\n namespace later#i\n  inner = i*7\n'
+                       ' end namespace\nend repeat\n')
+        data, _ = self.compare(src)
+        self.assertEqual(data[6080:6080 + 600000], struct.pack('<150000I', *range(150000)))
+
+    def test_memory_discipline(self):
+        # This build moves and spoils every reallocated block, fills new ones
+        # with junk and stops when data exceeds the space it asked for.
+        probe = self.work / 'memory.exe'
+        out = self.work / 'memory.bin'
+        self.run_assembler('-i', 'VERIFY_MEMORY = 1', SOURCE64, probe)
+        self.run_assembler(SOURCE64, out, exe=probe)
+        self.assertEqual(out.read_bytes(), NATIVE.read_bytes())
+        for name in ('win64avx.asm', 'life.asm', 'mandel.asm'):
+            with self.subTest(name=name):
+                src = HEADERS.parent / name
+                self.run_assembler(src, out, exe=REFERENCE)
+                expected = out.read_bytes()
+                self.run_assembler(src, out, exe=probe)
+                self.assertEqual(out.read_bytes(), expected)
+
+        # Data that could not be stored may be loaded again. What the memory
+        # held before must not decide which message is displayed.
+        src = self.work / 'unit.asm'
+        src.write_text('virtual at 0\n v::\n ddqq 5.5\n dw 70000\nend virtual\n'
+                       'load x:34 from v:0\ncalminstruction c\n emit 2, 70000\n'
+                       ' emit 2, "long"\nend calminstruction\nc\nif x\n err "junk"\nend if\n')
+        runs = {self.run_assembler('-e99', src, exe=exe, code=2).stderr
+                for exe in (NATIVE, probe) for _ in range(3)}
+        self.assertEqual(len(runs), 1)
+        self.assertNotIn(b'junk', runs.pop())
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

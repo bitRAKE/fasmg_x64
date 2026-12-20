@@ -451,7 +451,7 @@ fit_value:
     copy_value:
 	lea	rax,[rdx+4]
 	xchg	rax,rsi
-	rep	movsb
+	call	copy_bytes
 	mov	rsi,rax
 	mov	ecx,[rdx]
 	movsx	eax,byte [rdx+4+rcx-1]
@@ -670,7 +670,7 @@ convert_terms_to_numeric_value:
 	lodsd
 	stosd
 	mov	rcx,rax
-	rep	movsb
+	call	copy_bytes
       next_numeric_term:
 	add	rbx,sizeof.ExpressionTerm
 	cmp	[rbx+ExpressionTerm.attributes],0
@@ -1394,8 +1394,32 @@ calculate_parsed_expression:
     base_address_value:
 	mov	rdx,[current_area]
     area_address_value:
+	; The base address is stored in front of the data of the area, and
+	; output that uses this value may move the block. Keep a copy.
 	mov	rbx,[rdx+ValueDefinition.value]
 	add	rbx,sizeof.AreaHeader
+	lea	rdx,[calculation_workspace]
+	mov	ecx,sizeof.ExpressionTerm
+	call	reserve_workspace
+	mov	rsi,rdi
+	lea	rdx,[value_workspace]
+	mov	rdi,[rdx+Workspace.memory_start]
+	add	rdi,[value_position]
+	mov	ecx,[rbx]
+	add	rcx,4
+	call	reserve_workspace
+	mov	rax,[value_position]
+	mov	[rsi+ExpressionTerm.attributes],EXPR_NUMBER + EXPRF_VALUE_IN_WORKSPACE
+	mov	[rsi+ExpressionTerm.value],rax
+	and	[rsi+ExpressionTerm.metadata],0
+	mov	ecx,[rbx]
+	add	rcx,4
+	add	[value_position],rcx
+	mov	rax,rsi
+	mov	rsi,rbx
+	rep	movsb
+	mov	rdi,rax
+	jmp	push_variable_terms
     push_numeric_value:
 	lea	rdx,[calculation_workspace]
 	mov	ecx,sizeof.ExpressionTerm
@@ -1423,8 +1447,9 @@ calculate_parsed_expression:
 	add	rcx,rsi
 	add	rbx,sizeof.AreaHeader
 	lea	rsi,[temporary_value]
-	mov	dword [rsi],4
-	mov	[rsi+4],ecx
+	; The offset is unsigned. Four bytes would turn negative at 2 GiB.
+	mov	dword [rsi],8
+	mov	[rsi+4],rcx
 	mov	[rdi+ExpressionTerm.attributes],EXPR_NUMBER
 	mov	[rdi+ExpressionTerm.value],rsi
 	and	[rdi+ExpressionTerm.metadata],0
@@ -1497,7 +1522,7 @@ calculate_parsed_expression:
 	stosd
 	mov	rax,rdx
 	stosd
-	add	rcx,rdi
+	lea	rcx,[rdi+rcx-8]
 	sub	rcx,[value_workspace.memory_start]
 	mov	r11,[value_position]
 	mov	[value_position],rcx
@@ -3392,6 +3417,8 @@ divide_term_values:
 	xor	eax,eax
 	mov	ebx,[rdx]
       find_dividend_length:
+	test	rbx,rbx
+	jz	no_dividend
 	mov	al,[rdx+4+rbx-1]
 	test	al,al
 	jnz	dividend_length_ok
@@ -3423,6 +3450,12 @@ divide_term_values:
 	lea	r10,[singular_value]
 	mov	[rdi+ExpressionTerm.value],r10
 	jmp	accomodate_quotient
+    no_dividend:
+	; zero has no significant byte to find
+	mov	rdi,[long_dividend_term]
+	mov	[rdi+ExpressionTerm.attributes],EXPR_NUMBER
+	lea	r10,[zero_value]
+	mov	[rdi+ExpressionTerm.value],r10
     dividend_to_remainder:
 	mov	rsi,[division_temporary_terms]
 	mov	[free_temporary_terms],rsi
@@ -3467,7 +3500,10 @@ divide_term_values:
       quotient_complete:
 	mov	rsi,[long_divisor_term]
       test_remainder:
-	cmp	dword [rsi],0
+	xchg	rdi,rsi
+	call	get_term_value
+	xchg	rdi,rsi
+	cmp	dword [rdx],0
 	retn
     long_division:
 	mov	rdi,[division_temporary_terms]
@@ -3653,7 +3689,7 @@ invert_term_value_bits:
 	mov	rdi,[value_position]
 	add	rdi,[value_workspace.memory_start]
 	mov	ecx,[rsi]
-	add	rcx,4
+	add	rcx,5			; zero becomes a byte
 	lea	rdx,[value_workspace]
 	call	reserve_workspace
 	jnc	pointers_ready_for_bit_inversion
@@ -3695,8 +3731,7 @@ invert_term_value_bits:
       invert_zero:
 	inc	rcx
 	mov	[rdi],ecx
-	neg	cl
-	mov	[rdi+4],cl
+	mov	byte [rdi+4],-1
 	jmp	value_finished
 
 bitwise_add_term_values:

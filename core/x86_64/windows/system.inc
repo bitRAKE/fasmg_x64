@@ -137,6 +137,18 @@ malloc_fixed:
 malloc_growable:
 	call	round_allocation
 	winapi	HeapAlloc,[memory],0,r12
+    if defined VERIFY_MEMORY
+	test	rax,rax
+	jz	out_of_memory
+	mov	r13,rax
+	mov	r14,rdi
+	mov	rdi,rax
+	mov	rcx,r12
+	mov	al,0CCh
+	rep	stosb
+	mov	rdi,r14
+	mov	rax,r13
+    end if
     allocated:
 	test	rax,rax
 	jz	out_of_memory
@@ -148,10 +160,31 @@ malloc_growable:
 	mov	ecx,r12d
 	retn
 realloc:
+    if defined VERIFY_MEMORY
+	; Always move the block and spoil the old copy, so that any pointer
+	; kept across the call yields a visible error.
+	push	rsi rdi rax
+	call	malloc
+	mov	rdi,rax
+	mov	rsi,[rsp]
+	winapi	HeapSize,[memory],0,rsi
+	mov	ecx,r12d
+	cmp	rax,rcx
+	cmovb	rcx,rax
+	mov	rdx,rdi
+	rep	movsb
+	mov	rax,[rsp]
+	mov	[rsp],rdx
+	call	mfree
+	pop	rax rdi rsi
+	mov	ecx,r12d
+	retn
+    else
 	call	round_allocation
 	mov	r8,rax
 	winapi	HeapReAlloc,[memory],0,r8,r12
 	jmp	allocated
+    end if
     round_allocation:
 	; Check all 64 bits before rounding into a dword capacity.
 	mov	r12d,MAX_BLOCK_SIZE
@@ -168,6 +201,17 @@ mfree:
 	jz	interface_error
 	cmp	rax,-1
 	je	interface_error
+    if defined VERIFY_MEMORY
+	mov	r14,rax
+	winapi	HeapSize,[memory],0,r14
+	mov	rcx,rax
+	mov	r13,rdi
+	mov	rdi,r14
+	mov	al,0DDh
+	rep	stosb
+	mov	rdi,r13
+	mov	rax,r14
+    end if
 	mov	r8,rax
 	winapi	HeapFree,[memory],0,r8
 	cmp	eax,1

@@ -614,6 +614,7 @@ data import
 	       HeapAlloc,'HeapAlloc',\
 	       HeapReAlloc,'HeapReAlloc',\
 	       HeapFree,'HeapFree',\
+	       HeapSize,'HeapSize',\
 	       WideCharToMultiByte,'WideCharToMultiByte',\
 	       MultiByteToWideChar,'MultiByteToWideChar'
 

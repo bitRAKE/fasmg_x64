@@ -51,6 +51,7 @@ other hosts and renderers, and measurements.
 .\build.ps1 -Bootstrap .\fasmg.exe
 py -3 tests\win64.py
 py -3 tests\diagnostics.py
+py -3 tests\fuzz.py --memory
 ```
 
 The default target builds all three executables. Use `-Target Native`,
@@ -70,6 +71,10 @@ The relocation test builds a separate executable with
 above 4 GiB, that heap allocations are above 4 GiB and that the live
 operator table resolves to the relocated addition handler. The probe
 must reproduce the ordinary executable byte for byte.
+
+[tests/fuzz.py](tests/fuzz.py) compares randomly generated sources with
+Win32x64. With `--memory` it tests a `VERIFY_MEMORY = 1` build, which moves
+and spoils every reallocated block and stops on writes beyond a request.
 
 ## Memory options for the 64-bit core
 
@@ -171,6 +176,8 @@ timeout.
 
 ## Architecture
 
+The [second audit](core/docs/limits-and-hosts.md) covers limits compared with the
+32-bit core, the way to Linux and UEFI hosts, and current performance work.
 The [AMD64 port audit](core/docs/audit64.md) covers the source layout,
 internal data formats, host interface and remaining work. The two AMD64 hosts use the same x86 headers and Win64 API macros.
 

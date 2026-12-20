@@ -4053,8 +4053,11 @@ define_labeled_data:
 	call	get_kept_value
 	mov	ecx,[data_unit_length]
 	call	fit_value
-	jc	value_out_of_range
+	jc	data_out_of_range
 	jmp	data_outputted
+    data_out_of_range:
+	call	clear_data_unit
+	jmp	value_out_of_range
     single_uninitialized_unit:
 	and	[current_component],0
 	mov	ecx,[data_unit_length]
@@ -4156,7 +4159,7 @@ define_labeled_data:
 	cmp	al,2Eh
 	je	duplicated_float
 	call	fit_value
-	jc	value_out_of_range
+	jc	data_out_of_range
 	jmp	generate_duplicate
     duplicated_float:
 	push	rsi

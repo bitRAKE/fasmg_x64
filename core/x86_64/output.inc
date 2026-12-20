@@ -178,6 +178,19 @@ initialize_output:
     output_out_of_memory:
 	jmp	out_of_memory
 
+clear_data_unit:
+; in: rdi - buffer for a unit of data that could not be stored
+; preserves: rdx, rsi, rdi
+; note:
+;  an erroneous line may still be followed by one that loads its data,
+;  and messages should not depend on what the memory contained before
+	mov	ecx,[data_unit_length]
+	mov	r10,rdi
+	xor	al,al
+	rep	stosb
+	mov	rdi,r10
+	retn
+
 uninitialized_output:
 ; in: ecx = number of uninitialized bytes to be added to output
 ; preserves: rbx, rcx, rsi, rdi
@@ -593,7 +606,7 @@ get_current_address_value:
 	lea	rdx,[assembly_workspace]
 	mov	rdi,[rdx+Workspace.memory_start]
 	mov	ecx,[rsi+AreaHeader.base_address_length]
-	add	rcx,4
+	add	rcx,8
 	call	reserve_workspace
 	mov	ecx,[rsi+AreaHeader.base_address_length]
 	sub	rbx,rcx
@@ -619,11 +632,12 @@ get_current_address_value:
     offset_added_to_base_address:
 	mov	rdx,[assembly_workspace.memory_start]
 	add	rdx,4
+	; The offset is unsigned and needs a sign bit of its own past 2 GiB.
 	mov	rax,rbx
 	cmp	byte [rsi-1],80h
 	cmc
-	sbb	eax,0
-	stosd
+	sbb	rax,0
+	stosq
     optimize_base_address:
 	movsx	eax,byte [rdi-2]
 	cmp	ah,[rdi-1]

@@ -12,6 +12,9 @@
 struct Workspace
 	memory_start dq ?
 	memory_end dq ?
+    if defined VERIFY_MEMORY
+	reserved_end dq ?		; furthest address covered by any request
+    end if
 ends
 
 struct SourceContext
@@ -1187,9 +1190,25 @@ reserve_workspace:
 ;  cf set if workspace had to be expanded
 ;  rdi - top of used workspace area (stable even across growth)
 ; preserves: rbx, rdx, rsi
+    if defined VERIFY_MEMORY
+	; Data may only extend over space that was asked for. A short prefix
+	; is written into some workspaces before the first request.
+	mov	r10,[rdx+Workspace.memory_start]
+	add	r10,64
+	cmp	[rdx+Workspace.reserved_end],r10
+	cmova	r10,[rdx+Workspace.reserved_end]
+	cmp	rdi,r10
+	jbe	written_space_was_reserved
+	int3
+      written_space_was_reserved:
+	lea	r11,[rdi+rcx]
+	cmp	r11,r10
+	cmova	r10,r11
+	mov	[rdx+Workspace.reserved_end],r10
+    end if
 	mov	rax,[rdx+Workspace.memory_end]
 	sub	rax,rdi
-	jc	out_of_memory
+	jc	not_enough_workspace	; cursor past the committed part
 	cmp	rax,rcx
 	jb	not_enough_workspace
 	retn				; CF clear, no relocation

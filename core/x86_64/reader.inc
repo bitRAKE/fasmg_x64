@@ -51,7 +51,7 @@ read_source:
 	test	rax,rax
 	jnz	tokenize_view
     if defined VERIFY_MAPPING
-	winapi	ExitProcess,6
+	int3				; the host has to stop here
     end if
 	mov	rax,rcx
     buffer_source:
