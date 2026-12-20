@@ -20,7 +20,13 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-CRASH = 0xC0000005, 0x80000003
+if os.name == 'nt':
+    HOST, CANDIDATE, REFERENCE = 'windows', 'fasmg.exe', 'fasmg-win32x64.exe'
+    CRASH = 0xC0000005, 0x80000003
+else:
+    # Use tests/linux.py --fuzz to provide both.
+    HOST, CANDIDATE, REFERENCE = 'linux', 'build/fasmg', 'core/fasmg.x64'
+    CRASH = tuple(2**32 - signal for signal in (4, 5, 6, 7, 8, 11))
 
 EDGE=[0,1,2,3,7,8,15,16,31,32,33,63,64,65,127,128,255,256,257,0x7fff,0x8000,0xffff,0x10000,0x7fffffff,0x80000000,0xffffffff,0x100000000,0x7fffffffffffffff,1<<63,(1<<64)-1,1<<64,(1<<128)-1,1<<128]
 def num(r):
@@ -143,8 +149,8 @@ def check(seed, work, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--candidate', type=Path, default=ROOT / 'fasmg.exe')
-    parser.add_argument('--reference', type=Path, default=ROOT / 'fasmg-win32x64.exe')
+    parser.add_argument('--candidate', type=Path, default=ROOT / CANDIDATE)
+    parser.add_argument('--reference', type=Path, default=ROOT / REFERENCE)
     parser.add_argument('--memory', action='store_true')
     parser.add_argument('--seed', type=int, default=1, help='first seed')
     parser.add_argument('--seconds', type=float, default=45)
@@ -160,7 +166,7 @@ def main():
         if args.memory:
             probe = work / 'memory.exe'
             subprocess.run([args.candidate, '-n', '-i', 'VERIFY_MEMORY = 1',
-                            ROOT / 'core/x86_64/windows/fasmg.asm', probe], check=True)
+                            ROOT / 'core/x86_64' / HOST / 'fasmg.asm', probe], check=True)
             args.candidate = probe
         stop = time.monotonic() + args.seconds
         agreed = unknown = 0

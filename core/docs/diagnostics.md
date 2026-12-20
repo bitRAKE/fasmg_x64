@@ -36,6 +36,7 @@ applies to it, except that its output is the reference for plain messages.
 | `console_vt.inc` | Terminal renderer. Includes `console.inc` for the plain one | instead of `console.inc` |
 | `messages_vt.inc` | Styles, labels, hints and marking rules | after `messages.inc` |
 | `variables_vt.inc` | Uninitialized state of the renderer | after `variables.inc` |
+| `linux/system_vt.inc` | Terminal services of the Linux host | after `system.inc` |
 | `windows/system_vt.inc` | Terminal services of the Windows host | after `system.inc` |
 | `windows/fasmg_vt.asm` | Entry point. Defines `CONSOLE_VT` and includes `fasmg.asm` | |
 
@@ -236,8 +237,9 @@ A host for `console_vt.inc` defines `COLOR_AUTO` = 0, `COLOR_NEVER` = 1 and
 
 On Windows the console gets UTF-16 through WriteConsoleW. The output code page
 is shared by all processes on a console, so it is left alone. The console mode
-is changed only while errors are written. On Unix `terminal_open` would use
-`isatty` and `TIOCGWINSZ`, and `terminal_write` is a plain write.
+is changed only while errors are written. On Linux `terminal_open` asks for the
+attributes and the size of the terminal, and `terminal_write` is a plain write.
+Output is also plain when `TERM` is missing or `dumb`.
 
 ## Extending
 
@@ -279,9 +281,10 @@ startup dominates small sources.
 
 ## Status
 
-Implemented in the Windows x86_64 host: everything above. Verified by
+Implemented in the Windows and Linux x86_64 hosts: everything above. Verified by
 [tests/diagnostics.py](../../tests/diagnostics.py), which compares plain output
-with Win32 and also runs the renderer in a pseudoconsole.
+with Win32 and also runs the renderer in a pseudoconsole, and by
+[tests/linux.py](../../tests/linux.py), which does the same on Linux.
 
 Planned, in order of value:
 
@@ -294,8 +297,7 @@ Planned, in order of value:
 2. **Secondary locations.** For a conflicting definition, show the first one.
    This requires a place of definition in symbols, at a cost in memory for every
    symbol. Measure before committing to it.
-3. **Other hosts.** Linux and macOS projections of this core need only the
-   three host services above.
+3. **Other hosts.** A host for macOS needs only the three services above.
 4. **Suggestions for misspelled names.** Rendering is cold, so a scan of the
    namespace is affordable once per error.
 

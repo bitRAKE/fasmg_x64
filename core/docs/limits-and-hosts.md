@@ -2,7 +2,7 @@
 
 This audit follows [the first one](audit64.md), which covers the port itself.
 It asks three questions. What can the AMD64 core do that the 32-bit core
-cannot, and where does it still stop? What would a Linux or a UEFI host need?
+cannot, and where does it still stop? What does a Linux or a UEFI host need?
 Where does the time go?
 
 Everything marked *measured* was run on a Ryzen 9 7945HX with Windows 11.
@@ -15,7 +15,8 @@ Everything marked *measured* was run on a Ryzen 9 7945HX with Windows 11.
   [Cases for 24 dimensions](#following-one-dimension) show how time and memory
   grow and where each core stops.
 * The unmodified core runs on Linux and in the UEFI shell. Both hosts
-  reproduced `fasmg.exe` byte for byte. They are prototypes.
+  reproduce `fasmg.exe` byte for byte. The [Linux host](#linux) is complete, the
+  UEFI host is experimental.
 * Over five real projects the native build went from 4.3% behind
   Win32x64 to 1.0% behind. A namespace with a million names is four times
   as fast as before.
@@ -179,39 +180,54 @@ The contract, in addition to the notes in [audit64.md](audit64.md#register-and-s
 
 ## Linux
 
-I wrote a scratch host of 530 lines with raw system calls and ran it under WSL 2
-(*measured*, not part of the repository yet). No file of the core was changed.
+The [Linux host](../x86_64/linux) uses raw system calls only. No file of the core
+was changed for it. Everything below was *measured* under WSL 2 with
+[tests/linux.py](../../tests/linux.py).
 
-* It assembled `core/x86_64/windows/fasmg.asm` into a file identical to
-  `fasmg.exe`, then rebuilt its own ELF image identically.
-* The self-build took 0.54 s, about the same as on Windows.
-* Four areas with 8.5 GiB in total and a 3 GiB output file both worked.
+* It reproduces `fasmg.exe`, and the plain and color variants of its own
+  image. Exit codes, output, file modes and messages equal those
+  of the 32-bit `core/fasmg.x64` on all examples, packages and the diagnostic corpus.
+* Five areas with 5 GiB in total, offsets at 5 GiB in a file, and a single output of
+  2.5 GiB work.
+* Random sources: 329 agreed, 66 were inconclusive, and none differed. Half of
+  the run used the build that moves and spoils every reallocated block.
 
-What a real host has to decide:
+| Median of seven rounds in milliseconds | `core/fasmg.x64` | Native |
+| --- | ---: | ---: |
+| Linux host | 426 | 422 |
+| Windows host | 590 | 576 |
+| Loop with 1,000,000 assignments | 316 | 318 |
+| 100,000 names | 61 | 79 |
 
-1. **Address space.** `mmap` with `PROT_NONE` and `MAP_NORESERVE`, then
-   `mprotect` to commit, avoids a charge. It fails with exit 3 under
-   `ulimit -v` at 32 GiB, and works at 64 GiB. Build machines and
-   containers use such limits. The size of a span should become a constant of
-   the host, with a smaller second attempt. The core does not assume 4 GiB;
-   `extend_span` is free to fail earlier.
-2. **Large transfers.** One `read` or `write` moves less than 2 GiB and may
-   return early or with `EINTR`. The call has to loop. The Windows host expects
-   one complete transfer. The x64 host of the 32-bit core
-   compares the count once, so it would fail on a file above 2 GiB.
-3. **Growth of large blocks.** `mremap` moves pages instead of bytes. Use it
-   for blocks above about 64 KiB.
-4. **Names.** File names are case-sensitive and `INCLUDE` is split at
-   semicolons in `directives.inc`. The 32-bit Linux host keeps the
-   semicolon and changes `\` to `/` in paths. I suggest the same, for
-   compatibility with existing sources.
-5. **Output of `display`.** `LINE_FEED` is a single byte 10. Error text then
-   differs from Windows in line ends only.
-6. **Terminal.** The renderer of [diagnostics.md](diagnostics.md) needs
-   `isatty`, `TIOCGWINSZ`, and no UTF-16 conversion.
-7. **Fixed base.** The bundled `elfexe.inc` creates a fixed image. A
-   position-independent one needs `R_X86_64_RELATIVE` entries for the absolute
-   pointers in `tables.inc`, like the base relocations of the PE.
+The gap for names is the one described for Windows. The Linux host needs about 3 MB
+more than the 32-bit one for the builds of both hosts, and 13 MB more for the names.
+
+Decisions, and what they mean for other Unix hosts:
+
+1. **Address space.** The spans are parts of one reservation without access,
+   which is not charged, and `mprotect` commits them. Build machines and
+   containers limit the address space with `ulimit -v`. Therefore the size
+   of a span is 4 GiB or the largest smaller power of two for which all of them take
+   at most half of what is permitted. Each workspace is then limited to that
+   size. The self-build passes from 256 MiB up. A fixed size of
+   4 GiB fails with a limit of 32 GiB.
+2. **Transfers.** One call moves less than 2 GiB and may return early or
+   with `EINTR`. `read` and `write` repeat it until the request is complete. The
+   32-bit host compares the count once and fails there.
+3. **Blocks.** Small ones come from pools with a list for each size. Blocks
+   above 64 KiB are mappings, so `mremap` enlarges them without copying.
+4. **Names.** `INCLUDE` is divided at semicolons, and `\` in a path
+   becomes `/`, as in the 32-bit host. Sources stay portable that way. Names of
+   files and variables depend on the case of letters.
+5. **Directories.** Linux opens a directory like a file and fails on reading
+   it. `open` refuses it, so the message is that the file was not found, as on Windows.
+6. **File modes.** New files get 666 or, after `format executable`, 777 less the
+   bits in `umask`. The 32-bit host uses 644 and 755, which is the same for the
+   usual `umask`.
+7. **Fixed base.** The image loads at 400000h, since the bundled `elfexe.inc`
+   writes no relocations. A position-independent one needs
+   `R_X86_64_RELATIVE` entries for the absolute pointers in `tables.inc`, like the
+   base relocations of the PE.
 
 ## UEFI shell
 
@@ -262,7 +278,7 @@ the test uses a disk image.
 ### Preparation in the shared code
 
 `windows/fasmg.asm` mixes argument parsing, the summary and the pass loop with
-Win32 calls. A third host would copy about 350 lines. Before adding one, move
+Win32 calls. The Linux and UEFI hosts repeat them. Before adding another, move
 these parts into a shared file which uses `display_string`, a millisecond
 clock and an exit routine supplied by the host. Move the memory probe
 into that layer too.
@@ -346,8 +362,6 @@ produce the same output as the reference.
 ## Next steps
 
 1. Send [the 32-bit defects and the patch](../../tests/defects/README.md) upstream.
-2. Split the shared driver out of `windows/fasmg.asm`. The UEFI host repeats
-   the pass loop, the summary and the options.
-3. Turn the Linux prototype into `core/x86_64/linux`, with a span size the
-   host can lower.
-4. Give size limits their own message.
+2. Split the shared driver out of `windows/fasmg.asm`. The Linux and UEFI
+   hosts repeat the pass loop, the summary and the options.
+3. Give size limits their own message.

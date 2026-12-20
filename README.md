@@ -26,6 +26,9 @@ $env:INCLUDE = "$PWD\core\examples\x86\include"
 .\fasmg.exe core\examples\x86\win64.asm hello.exe
 ```
 
+For Linux x86-64 the same 64-bit engine has a [host](core/x86_64/linux), see
+[below](#linux).
+
 See the [language manual](core/docs/manual.txt) for syntax and the
 [license](core/license.txt) for the upstream copyright and license terms.
 
@@ -44,6 +47,34 @@ py -3 tests\diagnostics.py --show
 The second command shows every message in the [test corpus](tests/diagnostics).
 See [the design](core/docs/diagnostics.md) for the interfaces, the rules for
 other hosts and renderers, and measurements.
+
+## Linux
+
+The Linux host uses only system calls, so the executable needs no libraries. It
+was tested under WSL 2. Each assembler builds it on either system, without
+`INCLUDE` or other preparation. This example starts with the bundled 32-bit core:
+
+```sh
+chmod +x core/fasmg.x64
+core/fasmg.x64 core/x86_64/linux/fasmg.asm fasmg
+core/fasmg.x64 core/x86_64/linux/fasmg_vt.asm fasmg-vt
+```
+
+On Windows use `.\fasmg.exe core\x86_64\linux\fasmg.asm build\fasmg`. The file has
+to be marked executable after copying it. The options are those of the
+Windows host except for `-a` and `-l`, so `-m` maps large sources and `-c` controls
+the colors of `fasmg-vt`. Paths may use `\`, and `INCLUDE` is divided at
+semicolons, like in the 32-bit Linux host. Do not change a source while `-m`
+has it mapped.
+
+[tests/linux.py](tests/linux.py) compares it with `core/fasmg.x64`, including the
+messages, and checks that it reproduces `fasmg.exe`. From Windows it
+copies the working tree to a temporary folder in WSL and runs there:
+
+```powershell
+py -3 tests\linux.py
+py -3 tests\linux.py --fuzz 40 --memory
+```
 
 ## Build and verify
 
@@ -185,9 +216,9 @@ timeout.
 ## Architecture
 
 The [second audit](core/docs/limits-and-hosts.md) covers limits compared with the
-32-bit core, the way to Linux and UEFI hosts, and current performance work.
+32-bit core, the Linux and UEFI hosts, and current performance work.
 The [AMD64 port audit](core/docs/audit64.md) covers the source layout,
-internal data formats, host interface and remaining work. The two AMD64 hosts use the same x86 headers and Win64 API macros.
+internal data formats, host interface and remaining work. The two Windows hosts use the same x86 headers and Win64 API macros.
 
 - Win32x64 uses the Linux x64 self-host macros with the original engine.
   Its image loads at `0x400000`. VirtualQuery and VirtualAlloc locate
