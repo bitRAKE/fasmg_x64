@@ -54,6 +54,9 @@ variables:
     counters_stack_end dq ?
 
     first_error dq ?
+    last_error_link dq ?
+    number_of_errors dd ?
+    number_of_omitted_errors dd ?
 
     current_area dq ?
     output_areas Workspace
@@ -208,6 +211,7 @@ variables:
     error_line_start dq ?
     error_line_end dq ?
     error_symbol dq ?
+    error_position dq ?
     last_source_entry dq ?
     last_file_source_entry dq ?
     preprocessed_text_end dq ?
@@ -330,3 +334,7 @@ variables:
 variables_end:
 
     trace_mode db ?
+
+    ERROR_TEXT_CAPACITY = 4096
+    error_text_length dd ?
+    error_text rb ERROR_TEXT_CAPACITY

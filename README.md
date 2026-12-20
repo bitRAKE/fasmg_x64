@@ -1,12 +1,13 @@
 # fasmg for Windows 11 x64
 
-Both console assemblers run as native Windows AMD64 processes. The host
+All three console assemblers run as native Windows AMD64 processes. The host
 architecture does not restrict the instruction sets that macros can assemble.
-All source, includes, bootstraps and binaries for both builds are in this checkout.
+All source, includes, bootstraps and binaries for these builds are in this checkout.
 
 | Executable | Windows entry point | Engine |
 | --- | --- | --- |
 | **fasmg.exe** | [core/x86_64/windows](core/x86_64/windows/fasmg.asm) | 64-bit internal pointers, UTF-8 paths, ASLR, subsystem 10.0 |
+| **fasmg-vt.exe** | [core/x86_64/windows](core/x86_64/windows/fasmg_vt.asm) | The same engine with color diagnostics on a terminal |
 | **fasmg-win32x64.exe** | [core/x86_32/windows/x64](core/x86_32/windows/x64/fasmg.asm) | Original core with 32-bit pointers, ANSI paths, fixed base, subsystem 6.0 |
 
 Use `fasmg.exe` for large assemblies and Unicode paths. Win32x64 is the
@@ -28,15 +29,32 @@ $env:INCLUDE = "$PWD\core\examples\x86\include"
 See the [language manual](core/docs/manual.txt) for syntax and the
 [license](core/license.txt) for the upstream copyright and license terms.
 
+## Color diagnostics
+
+`fasmg-vt.exe` shows errors with highlighted source, carets, folded macro
+stacks and hints when standard error is a terminal. Redirected output stays
+plain and identical to `fasmg.exe`. `-c0` disables and `-c1` forces color.
+A non-empty `NO_COLOR` also disables it.
+
+```powershell
+.\fasmg-vt.exe tests\diagnostics\undefined-symbol.asm
+py -3 tests\diagnostics.py --show
+```
+
+The second command shows every message in the [test corpus](tests/diagnostics).
+See [the design](core/docs/diagnostics.md) for the interfaces, the rules for
+other hosts and renderers, and measurements.
+
 ## Build and verify
 
 ```powershell
 .\build.ps1 -Bootstrap .\fasmg.exe
 py -3 tests\win64.py
+py -3 tests\diagnostics.py
 ```
 
-The default target builds both executables. Use `-Target Native` or
-`-Target Win32x64` to build just one. Running `.\build.ps1` without
+The default target builds all three executables. Use `-Target Native`,
+`-Target NativeVT` or `-Target Win32x64` to build just one. Running `.\build.ps1` without
 `-Bootstrap` starts from the bundled Win32 executable. Either AMD64
 executable also works as the bootstrap. The script checks the PE header
 for each host and requires a byte-identical self-build before replacing

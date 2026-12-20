@@ -1,9 +1,14 @@
+; Error registry. The interface is described in ../docs/diagnostics.md.
+; Errors are provisional until a pass ends without requesting another, so
+; registration never prints or aborts. Presentation belongs to console.inc.
+
 struct Error
 	flags dd ?			 ; ERR_#
 	message dq ?
 	symbol dq ?
 	preprocessed_data dq ?
 	preprocessed_length dd ?
+	position dd ?			 ; offset into preprocessed_data, -1 when unknown
 	next dq ?			 ; pointer to another Error
       ; source SourceContext
 ends
@@ -19,6 +24,9 @@ register_volatile_error:
 ; preserves: rax, rbx, rcx, rsi, rdi
 	cmp	[next_pass_needed],0
 	jne	error_ignored
+	mov	r10d,[number_of_errors]
+	cmp	r10d,[maximum_number_of_errors]
+	jae	error_omitted
 	push	rax rbx rcx rsi rdi
 	or	[message_volatile],1
 	jmp	get_error_line
@@ -32,10 +40,14 @@ register_delayed_error:
 ; preserves: rax, rbx, rcx, rsi, rdi
 	cmp	[next_pass_needed],0
 	jne	error_ignored
+	mov	r10d,[number_of_errors]
+	cmp	r10d,[maximum_number_of_errors]
+	jae	error_omitted
 	push	rax rbx rcx rsi rdi
 	and	[message_volatile],0
 	and	[error_line_start],0
 	and	[error_line_end],0
+	and	[error_position],0
 	jmp	add_error
 register_error:
 ; in:
@@ -46,6 +58,9 @@ register_error:
 ; preserves: rax, rbx, rcx, rsi, rdi
 	cmp	[next_pass_needed],0
 	jne	error_ignored
+	mov	r10d,[number_of_errors]
+	cmp	r10d,[maximum_number_of_errors]
+	jae	error_omitted
 	push	rax rbx rcx rsi rdi
 	and	[message_volatile],0
     get_error_line:
@@ -56,25 +71,14 @@ register_error:
 	je	error_line_end_ok
 	mov	rax,[line_embeddings]
 	mov	rcx,[rax+LineEmbedding.previous_end]
+	mov	rsi,[rax+LineEmbedding.previous_pointer]
     error_line_end_ok:
 	mov	[error_line_end],rcx
+	mov	[error_position],rsi
 	xor	esi,esi
     add_error:
 	mov	[error_symbol],rbx
-	lea	rbx,[first_error]
-	xor	ecx,ecx
-    find_last_error:
-	mov	rax,[rbx]
-	test	rax,rax
-	jz	last_error_found
-	lea	rbx,[rax+Error.next]
-	inc	rcx
-	cmp	ecx,[maximum_number_of_errors]
-	jb	find_last_error
-	pop	rdi rsi rcx rbx rax
-	xor	edx,edx
-	retn
-    last_error_found:
+	mov	rbx,[last_error_link]
 	cmp	[message_volatile],0
 	jne	prepare_volatile_error
 	test	rsi,rsi
@@ -107,11 +111,23 @@ register_error:
 	call	clone_source_context
 	pop	rdx
     store_preprocessed_data:
+	lea	rax,[rdx+Error.next]
+	mov	[last_error_link],rax
+	inc	[number_of_errors]
 	mov	[rdx+Error.preprocessed_data],rdi
 	mov	rsi,[error_line_start]
 	mov	rcx,[error_line_end]
 	sub	rcx,rsi
 	mov	[rdx+Error.preprocessed_length],ecx
+	; Parsers usually keep their cursor in RSI. Evaluators do not, and
+	; their pointers fall outside of the line.
+	mov	rax,[error_position]
+	sub	rax,rsi
+	cmp	rax,rcx
+	jbe	error_position_ok
+	or	eax,-1
+    error_position_ok:
+	mov	[rdx+Error.position],eax
 	rep	movsb
 	pop	rdi rsi rcx rbx rax
 	retn
@@ -128,6 +144,8 @@ register_error:
 	mov	[error_line_start],rax
     error_calm_text_ready:
 	retn
+    error_omitted:
+	inc	[number_of_omitted_errors]
     error_ignored:
 	xor	edx,edx
 	retn
@@ -171,6 +189,12 @@ register_error:
 	jmp	store_preprocessed_data
 
 discard_errors:
+; Also prepares an empty registry. Call before every pass.
+	lea	rax,[first_error]
+	mov	[last_error_link],rax
+	xor	eax,eax
+	mov	[number_of_errors],eax
+	mov	[number_of_omitted_errors],eax
 	mov	rax,[first_error]
 	test	rax,rax
 	jnz	discard_error

@@ -1,8 +1,8 @@
 [CmdletBinding()]
 param(
     [string]$Bootstrap,
-    [ValidateSet('Both', 'Native', 'Win32x64')]
-    [string]$Target = 'Both'
+    [ValidateSet('All', 'Native', 'NativeVT', 'Win32x64')]
+    [string]$Target = 'All'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,18 +57,16 @@ Push-Location -LiteralPath $PSScriptRoot
 try {
     $env:INCLUDE = $null
     $null = New-Item -ItemType Directory -Force -Path build
-    # Finish every requested build before replacing either executable.
-    if ($Target -ne 'Win32x64') {
-        Build-FasmgHost Native 'core\x86_64\windows\fasmg.asm'
-    }
-    if ($Target -ne 'Native') {
-        Build-FasmgHost Win32x64 'core\x86_32\windows\x64\fasmg.asm'
-    }
-    if ($Target -ne 'Win32x64') {
-        Copy-Item -LiteralPath build\Native-stage2.exe -Destination .\fasmg.exe -Force
-    }
-    if ($Target -ne 'Native') {
-        Copy-Item -LiteralPath build\Win32x64-stage2.exe -Destination .\fasmg-win32x64.exe -Force
+    # The outer array keeps a single match from being unwrapped.
+    $hosts = @(@(
+        @('Native', 'core\x86_64\windows\fasmg.asm', 'fasmg.exe'),
+        @('NativeVT', 'core\x86_64\windows\fasmg_vt.asm', 'fasmg-vt.exe'),
+        @('Win32x64', 'core\x86_32\windows\x64\fasmg.asm', 'fasmg-win32x64.exe')
+    ) | Where-Object { $Target -in 'All', $_[0] })
+    # Finish every requested build before replacing any executable.
+    foreach ($item in $hosts) { Build-FasmgHost $item[0] $item[1] }
+    foreach ($item in $hosts) {
+        Copy-Item -LiteralPath "build\$($item[0])-stage2.exe" -Destination $item[2] -Force
     }
 } finally {
     $env:INCLUDE = $oldInclude

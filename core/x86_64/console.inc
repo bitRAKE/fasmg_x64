@@ -1,3 +1,7 @@
+; Plain console messages. The interface is described in ../docs/diagnostics.md.
+; console_vt.inc is an alternative that adds a terminal renderer. The text
+; produced here is stable, since editors and scripts parse it.
+
 display_string_data:
 ; in:
 ;  rdx - 32-bit length followed by string data
@@ -125,7 +129,7 @@ show_errors:
 	lea	rsi,[_preprocessed_source]
       display_source_type:
 	xor	ecx,ecx
-	call	display_error_string
+	call	put_error_text
       display_source_name:
 	mov	rsi,[rbx+SourceEntry.name]
 	test	rsi,rsi
@@ -133,7 +137,7 @@ show_errors:
 	mov	ecx,[rbx+SourceEntry.name_length]
 	cmp	ecx,-1
 	je	display_source_symbol
-	call	display_error_string
+	call	put_error_text
 	jmp	display_line_number
       display_source_symbol:
 	xchg	rbx,rsi
@@ -143,23 +147,23 @@ show_errors:
       unnamed_source:
 	lea	rsi,[_unnamed_source]
 	xor	ecx,ecx
-	call	display_error_string
+	call	put_error_text
 	jmp	display_line_number
       display_memory_source:
 	lea	rsi,[_memory_source]
 	xor	ecx,ecx
-	call	display_error_string
+	call	put_error_text
       display_line_number:
 	lea	rsi,[_line_number_prefix]
 	xor	ecx,ecx
-	call	display_error_string
+	call	put_error_text
 	mov	eax,[rbx+SourceEntry.line_number]
 	xor	edx,edx
 	call	itoa
-	call	display_error_string
+	call	put_error_text
 	lea	rsi,[_line_number_suffix]
 	xor	ecx,ecx
-	call	display_error_string
+	call	put_error_text
 	pop	rbx
 	mov	rsi,[rsp]
 	push	rbx
@@ -185,7 +189,7 @@ show_errors:
 	jnz	find_next_source_entry
       show_source_entry:
 	xor	ecx,ecx
-	call	display_error_string
+	call	put_error_text
 	jmp	show_source_context
       last_source_entry_line_content:
 	test	[rsi+Error.flags],ERR_CUSTOM
@@ -195,20 +199,20 @@ show_errors:
 	je	show_calm_source
 	lea	rsi,[_line_content_prefix]
 	xor	ecx,ecx
-	call	display_error_string
+	call	put_error_text
 	call	show_line_content
 	lea	rsi,[_new_line]
 	jmp	next_source_entry
       show_calm_source:
 	lea	rsi,[_calm_source]
 	xor	ecx,ecx
-	call	display_error_string
+	call	put_error_text
 	lea	rsi,[_new_line]
 	jmp	next_source_entry
       source_context_shown:
 	lea	rsi,[_new_line]
 	xor	ecx,ecx
-	call	display_error_string
+	call	put_error_text
 	cmp	[rbx+SourceEntry.type],SOURCE_CALM
 	mov	rbx,[rsp]
 	je	show_preprocessed_source
@@ -219,20 +223,83 @@ show_errors:
 	je	display_error_message
 	lea	rsi,[_preprocessed_text_prefix]
 	xor	ecx,ecx
-	call	display_error_string
+	call	put_error_text
 	mov	rsi,[rbx+Error.preprocessed_data]
 	mov	ecx,[rbx+Error.preprocessed_length]
 	call	show_preprocessed_line
 	lea	rsi,[_new_line]
 	xor	ecx,ecx
-	call	display_error_string
+	call	put_error_text
     display_error_message:
 	pop	rbx
 	call	show_error_message
 	mov	rsi,rbx
+	call	flush_error_text
     next_error:
 	mov	rsi,[rsi+Error.next]
 	jmp	display_error
+
+show_fatal_error:
+; in:
+;  rbx - ASCIIZ message
+; note:
+;  may be called before assembly_init, or after a failure in any routine
+	lea	rsi,[_error_prefix]
+	xor	ecx,ecx
+	call	put_error_text
+	mov	rsi,rbx
+	xor	ecx,ecx
+	call	put_error_text
+	lea	rsi,[_message_suffix]
+	xor	ecx,ecx
+	call	put_error_text
+flush_error_text:
+; Write out the text gathered by put_error_text.
+; preserves: rbx, rsi
+	mov	ecx,[error_text_length]
+	jrcxz	error_text_flushed
+	and	[error_text_length],0
+	push	rsi
+	lea	rsi,[error_text]
+	call	display_error_string
+	pop	rsi
+    error_text_flushed:
+	retn
+put_error_text:
+; in:
+;  rsi - text
+;  ecx = length of text, zero when it is ASCIIZ
+; preserves: rbx, rsi
+	test	ecx,ecx
+	jnz	error_text_measured
+	dec	rcx
+      measure_error_text:
+	inc	rcx
+	cmp	byte [rsi+rcx],0
+	jne	measure_error_text
+	jrcxz	error_text_flushed
+      error_text_measured:
+	mov	edi,[error_text_length]
+	lea	rax,[rdi+rcx]
+	cmp	rax,ERROR_TEXT_CAPACITY
+	ja	error_text_overflow
+	mov	[error_text_length],eax
+	lea	rax,[error_text]
+	add	rdi,rax
+	mov	rax,rsi
+	rep	movsb
+	mov	rsi,rax
+	retn
+      error_text_overflow:
+	push	rcx
+	call	flush_error_text
+	pop	rcx
+	cmp	ecx,ERROR_TEXT_CAPACITY
+	jbe	error_text_measured
+	push	rsi
+	call	display_error_string
+	pop	rsi
+	retn
 
 show_error_message:
 ; in:
@@ -244,16 +311,16 @@ show_error_message:
 	lea	rsi,[_custom_error_prefix]
     display_error_prefix:
 	xor	ecx,ecx
-	call	display_error_string
+	call	put_error_text
 	mov	rsi,[rbx+Error.message]
 	test	[rbx+Error.flags],ERR_CUSTOM
 	jz	format_error_message
 	xor	ecx,ecx
-	call	display_error_string
+	call	put_error_text
     finish_error_message:
 	lea	rsi,[_message_suffix]
 	xor	ecx,ecx
-	call	display_error_string
+	call	put_error_text
 	retn
     format_error_message:
 	mov	rdx,rsi
@@ -269,7 +336,7 @@ show_error_message:
 	xchg	rcx,rsi
 	sub	rcx,rdx
 	mov	rsi,rdx
-	call	display_error_string
+	call	put_error_text
 	pop	rsi
 	lodsb
 	test	al,al
@@ -289,7 +356,7 @@ show_error_message:
 	push	rsi
 	mov	rsi,[rbx+Error.symbol]
 	xor	ecx,ecx
-	call	display_error_string
+	call	put_error_text
 	pop	rsi
 	jmp	format_error_message
 
@@ -297,8 +364,24 @@ show_symbol_name:
 ; in:
 ;  rbx - SymbolTree_Foliage, may be null
 ; preserves: rsi
-	test	rbx,rbx
+	push	rsi
+	call	get_symbol_name
+	test	ecx,ecx
 	jz	symbol_name_shown
+	call	put_error_text
+      symbol_name_shown:
+	pop	rsi
+	retn
+
+get_symbol_name:
+; in:
+;  rbx - SymbolTree_Foliage, may be null
+; out:
+;  rsi - name in temporary storage
+;  ecx = length of name, zero when there is none
+	xor	ecx,ecx
+	test	rbx,rbx
+	jz	symbol_name_composed
 	mov	rdi,[identifier_workspace.memory_start]
 	cmp	[rbx+SymbolTree_Foliage.name_kind],NAME_NUMERIC
 	je	next_name_segment
@@ -368,13 +451,12 @@ show_symbol_name:
 	mov	rbx,[identifier_workspace.memory_start]
 	mov	rcx,rdi
 	sub	rcx,rbx
-	jz	symbol_name_shown
-	push	rsi
+	jz	symbol_name_composed
 	mov	rsi,rbx
       reverse_composed_name:
 	dec	rdi
 	cmp	rbx,rdi
-	jae	show_composed_name
+	jae	symbol_name_composed
 	mov	al,[rbx]
 	mov	r11b,[rdi]
 	mov	[rdi],al
@@ -382,10 +464,7 @@ show_symbol_name:
 	mov	[rbx],al
 	inc	rbx
 	jmp	reverse_composed_name
-      show_composed_name:
-	call	display_error_string
-	pop	rsi
-      symbol_name_shown:
+      symbol_name_composed:
 	retn
 
 show_line_content:
@@ -419,13 +498,13 @@ show_line_content:
 	jnz	show_attached_line
     show_basic_token:
 	mov	ecx,1
-	call	display_error_string
+	call	put_error_text
 	inc	rsi
 	jmp	show_token
     show_name_token:
 	add	rsi,1+4
 	mov	ecx,[rsi-4]
-	call	display_error_string
+	call	put_error_text
 	mov	r10d,[rsi-4]
 	add	rsi,r10
 	add	rsi,16
@@ -445,7 +524,7 @@ show_line_content:
 	push	rcx rdi
 	lea	rsi,[_single_quote]
 	mov	ecx,1
-	call	display_error_string
+	call	put_error_text
 	pop	rdi rcx
 	jrcxz	show_end_quote
 	mov	rdx,rcx
@@ -456,7 +535,7 @@ show_line_content:
 	sub	rsi,rdx
 	push	rcx rdi
 	mov	rcx,rdx
-	call	display_error_string
+	call	put_error_text
 	pop	rdi rcx
 	test	rcx,rcx
 	jnz	show_string_segment
@@ -465,16 +544,16 @@ show_line_content:
 	je	string_token_shown
 	lea	rsi,[_single_quote]
 	mov	ecx,1
-	call	display_error_string
+	call	put_error_text
     string_token_shown:
 	retn
     show_attached_line:
 	mov	ecx,1
-	call	display_error_string
+	call	put_error_text
 	lea	rbx,[rsi+2]
 	lea	rsi,[_line_segment_prefix]
 	xor	ecx,ecx
-	call	display_error_string
+	call	put_error_text
 	mov	rsi,rbx
 	jmp	show_token
     show_line_from_macro:
@@ -512,7 +591,7 @@ show_preprocessed_line:
 	cmp	al,40h
 	je	show_context_token
 	mov	ecx,1
-	call	display_error_string
+	call	put_error_text
 	inc	rsi
 	jmp	show_preprocessed_token
     show_preprocessed_name_token:
@@ -522,7 +601,7 @@ show_preprocessed_line:
 	mov	rsi,rax
 	lodsd
 	mov	rcx,rax
-	call	display_error_string
+	call	put_error_text
 	mov	rsi,rbx
 	jmp	show_preprocessed_token
     show_preprocessed_string_token:
@@ -538,7 +617,7 @@ show_preprocessed_line:
 	call	convert_number_back
 	lea	rsi,[rdx+4]
 	mov	ecx,[rdx]
-	call	display_error_string
+	call	put_error_text
 	pop	rsi
 	mov	r10d,[rsi]
 	add	rsi,r10

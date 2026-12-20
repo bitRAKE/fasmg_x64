@@ -23,6 +23,9 @@ stack 100000h,1000h
 section '.text' code readable executable
 
   include 'system.inc'
+    if defined CONSOLE_VT
+  include 'system_vt.inc'
+    end if
 
   start:
 
@@ -96,15 +99,8 @@ section '.text' code readable executable
 
 	call	show_display_data
 
-	lea	rsi,[_error_prefix]
-	xor	ecx,ecx
-	call	display_error_string
-	lea	rsi,[_code_cannot_be_generated]
-	xor	ecx,ecx
-	call	display_error_string
-	lea	rsi,[_message_suffix]
-	xor	ecx,ecx
-	call	display_error_string
+	lea	rbx,[_code_cannot_be_generated]
+	call	show_fatal_error
 
 	jmp	assembly_failed
 
@@ -203,15 +199,7 @@ section '.text' code readable executable
 
   fatal_error:
 
-	lea	rsi,[_error_prefix]
-	xor	ecx,ecx
-	call	display_error_string
-	mov	rsi,rbx
-	xor	ecx,ecx
-	call	display_error_string
-	lea	rsi,[_message_suffix]
-	xor	ecx,ecx
-	call	display_error_string
+	call	show_fatal_error
 
 ; Allocation may have failed before assembly_init completed. Windows
 ; reclaims the heap and any open files when the process exits.
@@ -297,6 +285,12 @@ section '.text' code readable executable
     get_option:
 	inc	rsi
 	lodsb
+    if defined CONSOLE_VT
+	cmp	al,'c'
+	je	set_color_mode
+	cmp	al,'C'
+	je	set_color_mode
+    end if
 	cmp	al,'a'
 	je	set_tree_arena
 	cmp	al,'A'
@@ -359,6 +353,17 @@ section '.text' code readable executable
 	shl	edx,20
 	mov	[arena_bytes],edx
 	jmp	find_next_argument
+    if defined CONSOLE_VT
+    set_color_mode:
+	call	get_option_value
+	jc	error_in_arguments
+	cmp	edx,1
+	ja	error_in_arguments
+	inc	edx
+	assert	COLOR_NEVER = 1 & COLOR_ALWAYS = 2
+	mov	[color_mode],dl
+	jmp	find_next_argument
+    end if
     set_verbose_mode:
 	call	get_option_value
 	jc	error_in_arguments
@@ -508,11 +513,20 @@ section '.text' code readable executable
   include '../map.inc'
   include '../reader.inc'
   include '../output.inc'
+    if defined CONSOLE_VT
+  include '../console_vt.inc'
+    else
   include '../console.inc'
+    end if
 
 section '.bss' readable writeable
 
   include '../variables.inc'
+    if defined CONSOLE_VT
+  include '../variables_vt.inc'
+  console_mode dd ?
+  console_information rb 24
+    end if
 
   align 8
   source_path dq ?
@@ -575,6 +589,10 @@ data import
 
 	import kernel32,\
 	       CloseHandle,'CloseHandle',\
+	       GetConsoleMode,'GetConsoleMode',\
+	       SetConsoleMode,'SetConsoleMode',\
+	       GetConsoleScreenBufferInfo,'GetConsoleScreenBufferInfo',\
+	       WriteConsoleW,'WriteConsoleW',\
 	       CreateFile2,'CreateFile2',\
 	       ExitProcess,'ExitProcess',\
 	       GetCommandLineW,'GetCommandLineW',\
@@ -616,6 +634,9 @@ end data
 	 db '    -p limit    Set the maximum allowed number of passes (default 100)',13,10
 	 db '    -r limit    Set the maximum depth of the stack (default 10000)',13,10
 	 db '    -v flag     Enable or disable showing all lines from the stack (default 0)',13,10
+    if defined CONSOLE_VT
+	 db '    -c flag     Disable or force color diagnostics (default on a terminal only)',13,10
+    end if
 	 db '    -i command  Insert instruction at the beginning of source',13,10
 	 db '    -n          Do not show logo nor summary',13,10
 	 db 0
@@ -633,6 +654,10 @@ end data
 
   include '../tables.inc'
   include '../messages.inc'
+    if defined CONSOLE_VT
+  include '../messages_vt.inc'
+  _no_color dw 'N','O','_','C','O','L','O','R',0
+    end if
 
 ; Single language-neutral RT_MANIFEST. Fixed directory timestamps
 ; keep the native build identical across different invocations.
