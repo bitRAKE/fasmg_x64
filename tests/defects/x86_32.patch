@@ -1,0 +1,233 @@
+diff --git a/core/source/calm.inc b/core/source/calm.inc
+index ad689dd..b13b019 100644
+--- a/core/source/calm.inc
++++ b/core/source/calm.inc
+@@ -3220,19 +3220,24 @@ calm_emit:
+ 	cmp	al,EXPR_STRING
+ 	je	calm_emit_string
+ 	cmp	al,EXPR_NUMBER
+-	jne	calm_invalid_argument
++	jne	calm_emit_invalid
+ 	mov	ecx,[data_unit_length]
+ 	call	fit_value
+ 	jnc	calm_execution_unit
++    calm_emit_does_not_fit:
++	call	clear_data_unit
+     calm_emit_out_of_range:
+ 	mov	edx,_value_out_of_range
+ 	call	register_error
+ 	jmp	calm_execution_unit
++    calm_emit_invalid:
++	call	clear_data_unit
++	jmp	calm_invalid_argument
+     calm_emit_string:
+ 	mov	eax,[data_unit_length]
+ 	mov	ecx,[edx]
+ 	sub	eax,ecx
+-	jc	calm_emit_out_of_range
++	jc	calm_emit_does_not_fit
+ 	xchg	esi,edx
+ 	add	esi,4
+ 	rep	movsb
+diff --git a/core/source/directives.inc b/core/source/directives.inc
+index ca2f25d..9e40dfe 100644
+--- a/core/source/directives.inc
++++ b/core/source/directives.inc
+@@ -4018,8 +4018,11 @@ define_labeled_data:
+ 	call	get_kept_value
+ 	mov	ecx,[data_unit_length]
+ 	call	fit_value
+-	jc	value_out_of_range
++	jc	data_out_of_range
+ 	jmp	data_outputted
++    data_out_of_range:
++	call	clear_data_unit
++	jmp	value_out_of_range
+     single_uninitialized_unit:
+ 	and	[current_component],0
+ 	mov	ecx,[data_unit_length]
+@@ -4121,7 +4124,7 @@ define_labeled_data:
+ 	cmp	al,2Eh
+ 	je	duplicated_float
+ 	call	fit_value
+-	jc	value_out_of_range
++	jc	data_out_of_range
+ 	jmp	generate_duplicate
+     duplicated_float:
+ 	push	esi
+@@ -4181,6 +4184,7 @@ define_labeled_data:
+ 	mov	ecx,4+4+4
+ 	mov	edx,assembly_workspace
+ 	call	reserve_workspace
++	mov	esi,[edx+Workspace.memory_start]
+ 	mov	edx,[data_unit_length]
+ 	bsr	eax,edx
+ 	inc	al
+diff --git a/core/source/expressions.inc b/core/source/expressions.inc
+index 6dfd521..5b59734 100644
+--- a/core/source/expressions.inc
++++ b/core/source/expressions.inc
+@@ -1384,8 +1384,31 @@ calculate_parsed_expression:
+     base_address_value:
+ 	mov	edx,[current_area]
+     area_address_value:
++    ; the output may move the block that contains the base address
+ 	mov	ebx,[edx+ValueDefinition.value]
+ 	add	ebx,sizeof.AreaHeader
++	mov	edx,calculation_workspace
++	mov	ecx,sizeof.ExpressionTerm
++	call	reserve_workspace
++	mov	esi,edi
++	mov	edx,value_workspace
++	mov	edi,[edx+Workspace.memory_start]
++	add	edi,[value_position]
++	mov	ecx,[ebx]
++	add	ecx,4
++	call	reserve_workspace
++	mov	eax,[value_position]
++	mov	[esi+ExpressionTerm.attributes],EXPR_NUMBER + EXPRF_VALUE_IN_WORKSPACE
++	mov	[esi+ExpressionTerm.value],eax
++	and	[esi+ExpressionTerm.metadata],0
++	mov	ecx,[ebx]
++	add	ecx,4
++	add	[value_position],ecx
++	mov	eax,esi
++	mov	esi,ebx
++	rep	movsb
++	mov	edi,eax
++	jmp	push_variable_terms
+     push_numeric_value:
+ 	mov	edx,calculation_workspace
+ 	mov	ecx,sizeof.ExpressionTerm
+@@ -1412,8 +1435,9 @@ calculate_parsed_expression:
+ 	add	ecx,esi
+ 	add	ebx,sizeof.AreaHeader
+ 	mov	esi,temporary_value
+-	mov	dword [esi],4
++	mov	dword [esi],5
+ 	mov	[esi+4],ecx
++	mov	byte [esi+8],0
+ 	mov	[edi+ExpressionTerm.attributes],EXPR_NUMBER
+ 	mov	[edi+ExpressionTerm.value],esi
+ 	and	[edi+ExpressionTerm.metadata],0
+@@ -1486,7 +1510,7 @@ calculate_parsed_expression:
+ 	stosd
+ 	mov	eax,edx
+ 	stosd
+-	add	ecx,edi
++	lea	ecx,[edi+ecx-8]
+ 	sub	ecx,[value_workspace.memory_start]
+ 	xchg	ecx,[value_position]
+ 	mov	edi,esi
+@@ -3358,6 +3382,8 @@ divide_term_values:
+ 	xor	eax,eax
+ 	mov	ebx,[edx]
+       find_dividend_length:
++	test	ebx,ebx
++	jz	no_dividend
+ 	mov	al,[edx+4+ebx-1]
+ 	test	al,al
+ 	jnz	dividend_length_ok
+@@ -3387,6 +3413,10 @@ divide_term_values:
+ 	mov	[edi+ExpressionTerm.attributes],eax
+ 	mov	[edi+ExpressionTerm.value],singular_value
+ 	jmp	accomodate_quotient
++    no_dividend:
++	mov	edi,[long_dividend_term]
++	mov	[edi+ExpressionTerm.attributes],EXPR_NUMBER
++	mov	[edi+ExpressionTerm.value],zero_value
+     dividend_to_remainder:
+ 	mov	esi,[division_temporary_terms]
+ 	mov	[free_temporary_terms],esi
+@@ -3423,7 +3453,10 @@ divide_term_values:
+       quotient_complete:
+ 	mov	esi,[long_divisor_term]
+       test_remainder:
+-	cmp	dword [esi],0
++	xchg	edi,esi
++	call	get_term_value
++	xchg	edi,esi
++	cmp	dword [edx],0
+ 	retn
+     long_division:
+ 	mov	edi,[division_temporary_terms]
+@@ -3609,7 +3642,7 @@ invert_term_value_bits:
+ 	mov	edi,[value_position]
+ 	add	edi,[value_workspace.memory_start]
+ 	mov	ecx,[esi]
+-	add	ecx,4
++	add	ecx,5
+ 	mov	edx,value_workspace
+ 	call	reserve_workspace
+ 	jnc	pointers_ready_for_bit_inversion
+@@ -3651,8 +3684,7 @@ invert_term_value_bits:
+       invert_zero:
+ 	inc	ecx
+ 	mov	[edi],ecx
+-	neg	cl
+-	mov	[edi+4],cl
++	mov	byte [edi+4],-1
+ 	jmp	value_finished
+ 
+ bitwise_add_term_values:
+diff --git a/core/source/floats.inc b/core/source/floats.inc
+index c114e0d..97a0beb 100644
+--- a/core/source/floats.inc
++++ b/core/source/floats.inc
+@@ -794,12 +794,12 @@ fit_float:
+ 	cmp	ecx,16
+ 	je	quadruple_precision
+ 	mov	edx,_invalid_value
+-	call	register_error
+-	retn
++	call	clear_data_unit
++	jmp	register_error
+     float_out_of_range:
+ 	mov	edx,_value_out_of_range
+-	call	register_error
+-	retn
++	call	clear_data_unit
++	jmp	register_error
+     zero_float:
+ 	dec	ecx
+ 	xor	al,al
+diff --git a/core/source/output.inc b/core/source/output.inc
+index 96e1c41..8ed06fb 100644
+--- a/core/source/output.inc
++++ b/core/source/output.inc
+@@ -209,6 +209,16 @@ initialize_output:
+     output_out_of_memory:
+ 	jmp	out_of_memory
+ 
++clear_data_unit:
++; in: edi - buffer for a unit of data that could not be stored
++; preserves: eax, ebx, edx, esi, edi
++	push	eax edi
++	mov	ecx,[data_unit_length]
++	xor	al,al
++	rep	stosb
++	pop	edi eax
++	retn
++
+ uninitialized_output:
+ ; in: ecx = number of uninitialized bytes to be added to output
+ ; preserves: ebx, ecx, esi, edi
+@@ -613,7 +623,7 @@ get_current_address_value:
+ 	mov	edx,assembly_workspace
+ 	mov	edi,[edx+Workspace.memory_start]
+ 	mov	ecx,[esi+AreaHeader.base_address_length]
+-	add	ecx,4
++	add	ecx,8
+ 	call	reserve_workspace
+ 	mov	ecx,[esi+AreaHeader.base_address_length]
+ 	sub	ebx,ecx
+@@ -642,6 +652,9 @@ get_current_address_value:
+ 	cmp	byte [esi-1],80h
+ 	cmc
+ 	sbb	eax,0
++	sbb	ecx,ecx
++	stosd
++	mov	eax,ecx
+ 	stosd
+     optimize_base_address:
+ 	movsx	eax,byte [edi-2]

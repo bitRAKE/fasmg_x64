@@ -52,6 +52,7 @@ other hosts and renderers, and measurements.
 py -3 tests\win64.py
 py -3 tests\diagnostics.py
 py -3 tests\fuzz.py --memory
+py -3 tests\defects.py --history --patched
 ```
 
 The default target builds all three executables. Use `-Target Native`,
@@ -75,6 +76,13 @@ must reproduce the ordinary executable byte for byte.
 [tests/fuzz.py](tests/fuzz.py) compares randomly generated sources with
 Win32x64. With `--memory` it tests a `VERIFY_MEMORY = 1` build, which moves
 and spoils every reallocated block and stops on writes beyond a request.
+
+[tests/defects](tests/defects/README.md) documents each known defect of the 32-bit
+and the AMD64 core with a source that shows it, and has a patch for upstream.
+[tests/limits.py](tests/limits.py) follows time and memory along one dimension,
+such as names, areas or the length of numbers, until a core stops.
+[tests/uefi.py](tests/uefi.py) runs the experimental [UEFI host](core/x86_64/uefi)
+in QEMU.
 
 ## Memory options for the 64-bit core
 

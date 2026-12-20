@@ -6,43 +6,44 @@ cannot, and where does it still stop? What would a Linux or a UEFI host need?
 Where does the time go?
 
 Everything marked *measured* was run on a Ryzen 9 7945HX with Windows 11.
-*Not run* marks conclusions from reading the source or a specification.
 
 ## Summary
 
-* Six defects were found and fixed. Three made the native build crash or
-  reject valid sources which the 32-bit build accepts.
+* Nine defects have documented [cases](../../tests/defects/README.md). Seven of
+  them exist in the original 32-bit core. A tested patch for upstream is included.
 * Sizes of single objects are still 32-bit. Only totals exceed 4 GiB.
-* The unmodified core ran on Linux under a scratch host and reproduced
-  `fasmg.exe` byte for byte. A UEFI host is feasible but has not been run. It
-  needs its own answer for stable address ranges.
+  [Cases for 24 dimensions](#following-one-dimension) show how time and memory
+  grow and where each core stops.
+* The unmodified core runs on Linux and in the UEFI shell. Both hosts
+  reproduced `fasmg.exe` byte for byte. They are prototypes.
 * Over five real projects the native build went from 4.3% behind
   Win32x64 to 1.0% behind. A namespace with a million names is four times
   as fast as before.
 
 ## Defects found
 
-The reference for comparison was always the 32-bit core. Its source in
-`core/x86_32` is unchanged, so the last column tells what remains there.
+The sources in [tests/defects](../../tests/defects) document the syntax, the
+expectation and the cause of each one. This is the overview. "Before" is the
+native build `af740a4`, except for the last two lines.
 
-| Source | Native result before | Cause | 32-bit core |
-| --- | --- | --- | --- |
-| `dqq $$` or `db 8 dup 1` then `db $$` | Access violation, or a false "value out of allowed range" | `$$` evaluates to a pointer into the block of the current area. The block moves when output grows. | Same stale read. Its allocator happened to leave the bytes in place. |
-| `dw 24 dup (not 0)` | "Not enough memory" | The one-byte result advanced the value cursor by 259 bytes. | Same cursor error, but a cursor past the end makes its workspace grow instead of failing. The native check now does that too. |
-| `db 400 dup ($% and 255)` | "Not enough memory" | `$%`, `$%%`, `%t` and `__line__` advanced the cursor eight bytes too far. | Same cursor error, hidden in the same way |
-| `dd 0 mod (1 shl 32)`, or any zero divided by more than 32 bits | Access violation, or no end | The search for the highest non-zero byte had no lower bound. | Does not terminate |
-| `(e*(1 shl 40))/(1 shl 40)` with an element `e` | No end | As above for the zero constant term. The exactness test also looked at the type of the remainder instead of its value. | Does not terminate |
-| `rb 80000000h`, then a label or `$` | Negative address | The offset was stored as four signed bytes. | Same |
+| Source | Native before | 32-bit core |
+| --- | --- | --- |
+| `0 mod (1 shl 32)`, zero divided by any number beyond 32 bits | Access violation | Does not terminate |
+| `(e*(6 shl 70) + (4 shl 70)) / (2 shl 70)` with an element `e` | Valid division rejected | Same |
+| `rb 80000000h`, then a label or `$` | Address 4 GiB too low | Same |
+| `dw 24 dup (not 0)` | "Not enough memory" | Same with 10 million units |
+| A value that does not fit, then `load` from its place | Result depends on old memory contents | Same |
+| `emit 1000000: $$` | Wrong value or access violation | Reads a released block. No wrong result is known. |
+| `dd 135 dup ($% - $%%)` | "Not enough memory" | Wastes eight bytes per value |
+| A label of data whose address value is itself about 4 KiB long, such as a sum of 453 relocatable terms (fixed in `d3280c0`) | Access violation | Same |
+| `float` of an integer beyond 128 bits (fixed in `ba977f8`) | Access violation | Not affected |
 
-A seventh problem affected only messages. A value that did not fit its
-unit left the bytes unwritten. If another line loaded them, the old
-contents of the heap decided how many passes were made and which error was
-displayed. One source gave two different reports over 40 runs. Such units
-are now cleared.
-
-The division bug can be fixed in `core/x86_32/expressions.inc` in the same
-way. Below `find_dividend_length` it needs a test of `ebx` that leaves for
-`dividend_to_remainder` with `zero_value` as the dividend.
+The sources in `core/x86_32` are unchanged.
+[x86_32.patch](../../tests/defects/x86_32.patch) corrects all of them there. Its
+paths are those of the upstream repository, whose head is still our baseline
+`e888130`. With the patch, the 32-bit hosts agree with the native build on all
+cases. They also agreed on 1,800 of 1,877 random sources. The other 77 needed
+more memory than a 32-bit process has, with and without the patch.
 
 ### How they were found
 
@@ -60,7 +61,7 @@ blocks with junk, and stops if data in a workspace extends beyond the space
 that was requested. Run `tests\fuzz.py --memory` after any change to
 allocation, output or the expression evaluator. At the time of writing 499
 seeds agreed, 113 were inconclusive because of the reference, and none
-differed. New tests in `tests/win64.py` cover each defect.
+differed. A reference with the patch leaves almost no seed inconclusive.
 
 ## Limits compared with the 32-bit core
 
@@ -89,8 +90,48 @@ Points that are easy to miss:
 * **The native stack is not a limit.** Nesting lives in workspaces. The
   self-build and sources with 64,000 nested parentheses, 20,000 nested `if`
   blocks or 3,000 nested macros all pass with a 64 KiB stack (*measured*).
+* **Deep recursion needs memory for open blocks.** Every `if`, `repeat` or other
+  block that is open keeps a copy of the complete source stack. A macro that
+  calls itself 4,096 times from within two blocks takes 1.8 GiB, and 3.9 GiB in
+  Win32x64. A CALM instruction that calls itself as often, without an open
+  block, takes 3 MiB.
 * A file name must be valid UTF-8, as in both 32-bit hosts. A byte order mark at
   the start of a source is an illegal instruction in all of them.
+
+### Following one dimension
+
+Each source in [tests/limits](../../tests/limits) grows along one dimension, after the
+model of the `vareas` sources in odd_tests. The size is a power of two, given
+as `N`, so that one case can be examined with any fasmg:
+
+```powershell
+.\fasmg.exe -i "N := 18" tests\limits\names.asm build\out.bin
+```
+
+[limits.py](../../tests/limits.py) doubles the size until a host refuses the source
+or the next step would exceed a given time or amount of memory. It shows time,
+peak memory and the growth per step for each host:
+
+```powershell
+py -3 tests\limits.py names areas
+py -3 tests\limits.py area-size --seconds 6 --memory 14000 --host core\fasmg.exe --host fasmg.exe
+```
+
+The second command shows that one area ends at 2 GiB in the 32-bit hosts and at
+4 GiB in the native one. Most dimensions are linear. These are not:
+
+| Case | Growth per doubling | Reason |
+| --- | --- | --- |
+| `number-multiply`, `number-divide` | x3 to x4 | Schoolbook algorithms with 32-bit digits |
+| `polynomial-terms` | x3 to x4.5 | The list of terms is copied for each addition |
+| `namespace-depth` | x4 | The parents are visited for each level |
+| `macro-depth` | x4, also in memory | Copies of the source stack, see above |
+| `passes` | x4 | One more link and one more pass |
+| `names`, `names-local`, `names-forward` | up to x2.4 from 100,000 on | Cache and TLB misses |
+
+With 130,000 to a million names, the cases `names`, `names-local` and
+`names-forward` take 17% to 35% longer than in Win32x64 and 1.5 to 1.7 times
+the memory. Denser symbol records are the best candidate for improvement.
 
 ### Raising the 4 GiB limits
 
@@ -126,6 +167,11 @@ The contract, in addition to the notes in [audit64.md](audit64.md#register-and-s
   R12 to R15 belong to the host. The core never keeps anything in them.
   RAX, RCX, RDX, R8 to R11 and XMM0 to XMM5 are volatile.
 * `realloc` may move. `extend_span` may not. 134 call sites rely on that.
+* `allocate_span` and `extend_span` return memory filled with zeros. The output
+  table depends on it. The 32-bit core clears that table itself. The first
+  run on firmware, which fills free pages with `AFh`, revealed this.
+* The string from `emit_include_name` may start at an odd address. A host whose
+  system requires aligned UTF-16 has to copy it.
 * The core uses no red zone, no aligned memory operands for data, no thread
   or segment state, and no system call. The last exception, an `ExitProcess` in
   the `VERIFY_MAPPING` probe of `reader.inc`, is now a breakpoint.
@@ -134,7 +180,7 @@ The contract, in addition to the notes in [audit64.md](audit64.md#register-and-s
 ## Linux
 
 I wrote a scratch host of 530 lines with raw system calls and ran it under WSL 2
-(*measured*, not part of the repository). No file of the core was changed.
+(*measured*, not part of the repository yet). No file of the core was changed.
 
 * It assembled `core/x86_64/windows/fasmg.asm` into a file identical to
   `fasmg.exe`, then rebuilt its own ELF image identically.
@@ -169,48 +215,49 @@ What a real host has to decide:
 
 ## UEFI shell
 
-*Not run.* No firmware emulator was available. These are conclusions from the
-host contract and the UEFI specification.
+[core/x86_64/uefi](../x86_64/uefi) is an experimental host of about 1,100 lines
+for the UEFI shell 2. [tests/uefi.py](../../tests/uefi.py) builds it, boots
+QEMU with its bundled firmware and compares the files that the guest writes with
+those of `fasmg.exe` (*measured*):
 
-Favourable:
+```powershell
+py -3 tests\uefi.py
+py -3 tests\uefi.py --memory 256 --accel tcg
+```
 
-* Calls use the Microsoft x64 convention, so the `winapi` alignment
-  macro can serve with an indirect call through the system table.
-* The image format is PE32+ with relocations, which the host already emits.
-  The subsystem changes to 10 and the imports disappear.
-* The specification guarantees 128 KiB of stack. The core passed with 64 KiB.
-* Shell arguments, variable names and paths are UTF-16 and paths use `\`,
-  like the Windows host. `emit_include_name` can stay the same.
-* SSE2 is enabled by definition. `select_vector_width` falls back to 16 bytes
-  when firmware does not set OSXSAVE, so it can be called unchanged.
+* It assembles the Windows host into a file identical to `fasmg.exe`, and
+  itself into an identical image. Two further examples, messages, relative
+  paths, options, the clock and exhausted memory are covered as well.
+* All tests pass with 256 MiB, 1 GiB, 2 GiB and 4 GiB of memory, with
+  hardware virtualization and with emulation.
+* After 16 runs no page is left allocated, including the runs that fail.
+* The self-build takes about 1,500 to 2,000 million ticks of the time-stamp
+  counter in the virtual machine, roughly 0.6 to 0.8 s at 2.5 GHz.
 
-Needs design:
+How it deals with the differences from other systems:
 
-1. **Stable ranges are the main problem.** There is no reserve and commit.
-   Memory from `AllocatePages` is real and physical. I see two options.
-   * *Fixed spans.* Allocate, for example, 64 MiB for each of the eleven
-     spans and fail in `extend_span` beyond that. It is simple, needs about
-     700 MiB, and covers ordinary projects. Start with this one.
-   * *Own page tables.* The program runs in ring 0. It can map a free part of
-     the address space and back it page by page in `extend_span`. That gives
-     the full range, but it has to keep every firmware mapping and
-     restore CR3 before calling boot services or returning.
-2. **Nothing is reclaimed at exit.** The fatal paths of the Windows host leave
-   the heap to the system. Pool memory under UEFI is lost until the next
-   boot. Obtain memory in large chunks, keep a list, and free the list on
-   every way out, including `out_of_memory`.
-3. **No `realloc`.** `AllocatePool` has no such function and does not report
-   a size. Keep a header with the capacity, as the Linux prototype does.
-4. **Text output** takes UTF-16 strings with CR LF. `display` data and
-   messages are UTF-8 bytes, so convert them. Use the shell's
-   standard output handle, so that redirection works.
-5. **Files** come through `EFI_SHELL_PROTOCOL`. Positions are 64-bit. Shell 1.0
-   lacks this protocol and can be ignored.
-6. **Watchdog and break.** Firmware resets a boot application after
-   five minutes unless the timer is disabled. Poll the shell's break event
-   once per pass, or a long assembly cannot be stopped.
-7. **Time.** `GetTime` has a resolution of one second. That is enough for `%t`.
-   Show the elapsed time from the time-stamp counter or leave it out.
+1. **Stable ranges.** There is no reserve and commit. The eleven spans are
+   equal parts of one allocation. The host takes the largest size up to
+   256 MiB each that leaves as much memory free again. `extend_span` always fails. Ring 0
+   would permit page tables with the full range, at the price of keeping every
+   firmware mapping. Nothing so far needs it.
+2. **Memory after the end.** Every region is in a list, and one exit routine
+   frees it from any depth of the stack.
+3. **Files, arguments and environment** come from the shell protocols. `CreateFile`
+   keeps the contents of an existing file, so the host deletes it first.
+4. **Text.** The shell console ignores the given length and prints up to a zero
+   character. Text is converted to UTF-16 with CR LF. Characters beyond
+   the basic plane are shown as a question mark.
+5. **Stack.** 64 KiB are enough for the self-build and deep nesting
+   on Windows. The firmware provides 128 KiB.
+6. **Break.** Ctrl+C in the shell is checked after each pass. A pass that does
+   not end cannot be stopped.
+
+Not covered: real hardware, firmware with Secure Boot, shells older than 2.0,
+vectors beyond 16 bytes, and the color renderer.
+
+QEMU can present a folder as a writable disk. That damaged one output file, so
+the test uses a disk image.
 
 ### Preparation in the shared code
 
@@ -268,6 +315,8 @@ single routine is left that would give a large gain.
 
 ### Open questions, in the order I would try them
 
+[tests/limits](../../tests/limits) has a case for each of the dimensions involved.
+
 1. **Visit only symbols with predictions after a pass.** Most entries in the
    walk have nothing to check. Leaves could be put on a list when a prediction
    flag is set. `SYM_CONSTANT` has to be cleared for all the others, for
@@ -284,7 +333,9 @@ single routine is left that would give a large gain.
 4. **Constant `dup`.** `db 100000000 dup 0` evaluates the expression for each
    unit, 10 ns apiece. A single literal could be evaluated once and
    the block filled.
-5. **Other processors.** All numbers come from one machine. The prefetch
+5. **Shared source stacks.** Open blocks could refer to a common copy of the
+   stack below them. Memory for deep recursion would become linear.
+6. **Other processors.** All numbers come from one machine. The prefetch
    distance, the split threshold and the `rep` cut-off need a second opinion,
    above all from an Intel core.
 
@@ -294,8 +345,9 @@ produce the same output as the reference.
 
 ## Next steps
 
-1. Split the shared driver out of `windows/fasmg.asm`.
-2. Turn the Linux prototype into `core/x86_64/linux`, with a span size the
+1. Send [the 32-bit defects and the patch](../../tests/defects/README.md) upstream.
+2. Split the shared driver out of `windows/fasmg.asm`. The UEFI host repeats
+   the pass loop, the summary and the options.
+3. Turn the Linux prototype into `core/x86_64/linux`, with a span size the
    host can lower.
-3. Give size limits their own message.
-4. Build the UEFI host with fixed spans once a firmware emulator is at hand.
+4. Give size limits their own message.

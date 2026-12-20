@@ -1,2 +1,4 @@
 # The PE manifest is embedded verbatim.
 core/x86_64/windows/fasmg.manifest text eol=lf
+# Keep the patch applicable with git apply.
+tests/defects/x86_32.patch text eol=lf
