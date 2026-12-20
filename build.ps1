@@ -59,10 +59,10 @@ try {
     $null = New-Item -ItemType Directory -Force -Path build
     # Finish every requested build before replacing either executable.
     if ($Target -ne 'Win32x64') {
-        Build-FasmgHost Native 'core\source64\windows\fasmg.asm'
+        Build-FasmgHost Native 'core\x86_64\windows\fasmg.asm'
     }
     if ($Target -ne 'Native') {
-        Build-FasmgHost Win32x64 'core\source\windows\x64\fasmg.asm'
+        Build-FasmgHost Win32x64 'core\x86_32\windows\x64\fasmg.asm'
     }
     if ($Target -ne 'Win32x64') {
         Copy-Item -LiteralPath build\Native-stage2.exe -Destination .\fasmg.exe -Force

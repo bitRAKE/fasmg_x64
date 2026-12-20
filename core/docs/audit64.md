@@ -4,7 +4,7 @@ Both Windows AMD64 builds are self-contained in this repository.
 The native core shares the upstream g.l8vn baseline at `e888130`
 with the Win32x64 projection imported in `699b214`. The native
 source tree assumes single-threaded execution on a modern x64 machine with ample memory. The original
-`core/source` is the compact implementation.
+`core/x86_32` is the compact implementation.
 
 The 64-bit core includes the workspace fix (`d3280c0`), the wide
 integer fix (`ba977f8`), full-width growth checks, ordinary loads and
@@ -16,16 +16,19 @@ file views and CPU dispatch for two variable-length operations.
 
 ## Source layout and synchronization
 
-[The native tree](../source64) contains the AMD64 counterparts of the
-same-named files in [the original tree](../source). The reorganization in
+[The native tree](../x86_64) contains the AMD64 counterparts of the
+same-named files in [the original tree](../x86_32). The reorganization in
 `6f56756` left the executable byte-identical. Git reports the same tree object
 for `e888130:core/source` and `d3280c0:core/source`. Since then, only
-`core/source/windows/x64` has been added to the original tree.
+`windows/x64` has been added to the original tree. The trees were later
+renamed from `core/source` and `core/source64` to `core/x86_32` and
+`core/x86_64`, at the same depth, without a change to either executable.
+Use the old names for paths in commits before the rename.
 
-[Win32x64](../source/windows/x64/fasmg.asm) is a PE32+ program. It
-uses the original core and [use32on64 macros](../source/linux/x64/selfhost.inc).
+[Win32x64](../x86_32/windows/x64/fasmg.asm) is a PE32+ program. It
+uses the original core and [use32on64 macros](../x86_32/linux/x64/selfhost.inc).
 Its fixed base is `0x400000`, its subsystem version is 6.0 and it has
-NX but no ASLR. [system.inc](../source/windows/x64/system.inc) searches
+NX but no ASLR. [system.inc](../x86_32/windows/x64/system.inc) searches
 for memory ranges whose one-past-end address fits in 32 bits. Handles,
 stack addresses and file positions are 64-bit. The host keeps the ANSI
 command-line and path conventions. Its three files and resulting binary
@@ -34,14 +37,14 @@ match the original `2d99541` import. The old checkout is unnecessary.
 | Change under review | Where to compare |
 | --- | --- |
 | Language semantics, parsing, arithmetic, CALM | Compare matching `.inc` files in the two trees by routine label. Carry changes across explicitly. |
-| Windows command line, PE layout, system services | Compare [windows](../source64/windows) with [Win32x64](../source/windows/x64). The latter still uses 32-bit core pointers. |
-| Version and diagnostics | [version.inc](../source64/version.inc) and [messages.inc](../source64/messages.inc) are independent copies, identical to upstream at this baseline. Update them with the corresponding language changes. |
-| Allocation | The Windows projection implements the heap interface in [system.inc](../source64/windows/system.inc). There is no native dependency on `core/source/malloc.inc`. |
+| Windows command line, PE layout, system services | Compare [windows](../x86_64/windows) with [Win32x64](../x86_32/windows/x64). The latter still uses 32-bit core pointers. |
+| Version and diagnostics | [version.inc](../x86_64/version.inc) and [messages.inc](../x86_64/messages.inc) are independent copies, identical to upstream at this baseline. Update them with the corresponding language changes. |
+| Allocation | The Windows projection implements the heap interface in [system.inc](../x86_64/windows/system.inc). There is no native dependency on `core/x86_32/malloc.inc`. |
 
 The native host builds with the two include trees `core/examples/x86/include`
-and `packages/x86/include` alongside `core/source64`. This was tested with
-`core/source` absent and `INCLUDE` empty. The entry point is
-[windows/fasmg.asm](../source64/windows/fasmg.asm). Only Windows currently
+and `packages/x86/include` alongside `core/x86_64`. This was tested with
+`core/x86_32` absent and `INCLUDE` empty. The entry point is
+[windows/fasmg.asm](../x86_64/windows/fasmg.asm). Only Windows currently
 projects this core. The Linux and macOS x64 directories in the original
 tree use their own host arrangements.
 
@@ -51,9 +54,9 @@ its operands. A textual register substitution can change a carry chain,
 a signed comparison or a length field.
 
 ```powershell
-git diff e888130 HEAD -- core/source
-git diff --no-index -- core/source/expressions.inc core/source64/expressions.inc
-git diff 699b214 HEAD -- core/source/windows/x64
+git diff -M e888130 HEAD -- core/source core/x86_32
+git diff --no-index -- core/x86_32/expressions.inc core/x86_64/expressions.inc
+git diff -M 699b214 HEAD -- core/source/windows/x64 core/x86_32/windows/x64
 ```
 
 The middle command normally returns 1 because the files differ.
@@ -62,9 +65,9 @@ The middle command normally returns 1 because the files differ.
 
 ### Fixed — address record moved while appending label metadata
 
-[output.inc](../source64/output.inc) returns the start of the assembly
+[output.inc](../x86_64/output.inc) returns the start of the assembly
 workspace in RSI and the address length in ECX from
-`get_current_address_value`. In [directives.inc](../source64/directives.inc),
+`get_current_address_value`. In [directives.inc](../x86_64/directives.inc),
 `define_data_label` reserves another 16 bytes for the data-unit size and
 terminator. The old `reserve_workspace` adjusted RDI to the new end of used
 data and left RSI untouched. Subtracting the old RSI from the new RDI
@@ -89,7 +92,7 @@ and checks the address, data-unit size and output bytes.
 ### Fixed — wide integer conversion truncated an AMD64 pointer
 
 All 15 fsprite builds reached the same failure in
-[floats.inc](../source64/floats.inc). A minimal reproducer is independent
+[floats.inc](../x86_64/floats.inc). A minimal reproducer is independent
 of the gBASIC macros.
 
 ```asm
@@ -109,10 +112,10 @@ tails, the first byte beyond the rounding tail, and values up to 1,001 bits.
 
 ### Fixed — reservations that could wrap before allocation
 
-In `b856cfc`, [expressions.inc](../source64/expressions.inc)
+In `b856cfc`, [expressions.inc](../x86_64/expressions.inc)
 `convert_number_back` computes `length * 4 + 8` with a 64-bit LEA. A
 length of `0x3ffffffe` requires exactly 4 GiB. The former dword shift
-wrapped that reserve to zero. [directives.inc](../source64/directives.inc)
+wrapped that reserve to zero. [directives.inc](../x86_64/directives.inc)
 `add_directive_block` now rounds the payload to four bytes in RCX, adds
 the source snapshot and header, and accounts for the live stack prefix.
 A zero-byte payload still contributes zero bytes.
@@ -131,7 +134,7 @@ not allocate a multi-gigabyte block.
 ### Stable workspaces and cache lines
 
 The ten workspaces and the OutputArea array use `allocate_span`,
-`extend_span` and `release_span` in [system.inc](../source64/windows/system.inc).
+`extend_span` and `release_span` in [system.inc](../x86_64/windows/system.inc).
 Each span reserves 4 GiB plus a page. Windows commits 4 KiB of usable
 space initially, with another page where needed for the base offset.
 For all eleven spans this is 44 GiB plus 44 KiB reserved and 84 KiB
@@ -150,7 +153,7 @@ See also [reserving and committing pages](https://learn.microsoft.com/en-us/wind
 A growing workspace can now leave every interior pointer intact at the
 134 direct call sites. CF still reports expansion. The capacity test
 checks RDI, the base, a stored byte, fresh zeroes and an overflow after
-growth. [output.inc](../source64/output.inc) uses the same storage for
+growth. [output.inc](../x86_64/output.inc) uses the same storage for
 16-byte OutputArea entries. It drops the grow-copy, two cursor repairs
 and manual tail clear. Cached offsets and the running uninitialized
 length now use qword arithmetic. A forward-reference test emits 9,000
@@ -166,7 +169,7 @@ separate cache conflicts from other address-dependent effects.
 
 | Access pattern | Layout decision on a 64-byte line |
 | --- | --- |
-| Hash chains in [map.inc](../source64/map.inc) | Both 4 KiB block paths align the first MapEntry to 32. Each 32-byte entry fits one line. The block link and alignment leave 127 usable nodes at either heap parity. |
+| Hash chains in [map.inc](../x86_64/map.inc) | Both 4 KiB block paths align the first MapEntry to 32. Each 32-byte entry fits one line. The block link and alignment leave 127 usable nodes at either heap parity. |
 | OutputArea indexing and traversal | Aligned base and 16-byte stride give four entries per line. Keep sequential access dense. |
 | Symbol lookups | The initial foliage and leaf share an allocation. Additional leaves and definitions are separate. Aligning independent allocations also changes how many fit in a block. See the selective trials below. |
 | Source snapshots, expression terms and CALM | Preserve the packed 48-, 20- and 12-byte strides. Bulk copies and linear walks consume adjacent data. Rounding every record up would also require changing embedded offsets and readers. |
@@ -212,10 +215,10 @@ measures simultaneously live data separately from sparse file offsets.
 
 * The core uses a private register convention. RSI and RDI usually walk
   packed streams. RBP must point at `characters` before `assembly_init`.
-  [reader.inc](../source64/reader.inc) zero-extends both the source byte
+  [reader.inc](../x86_64/reader.inc) zero-extends both the source byte
   and its table translation for the two FNV hashes. R8 through R11 and
   vector registers 0–5 and K1–K2 are volatile scratch. The host reserves R12 through R15.
-* [selfhost.inc](../source64/windows/selfhost.inc) saves RSP in R15, aligns
+* [selfhost.inc](../x86_64/windows/selfhost.inc) saves RSP in R15, aligns
   the stack and uses `invoke` from the bundled `proc64.inc` for Win64
   arguments and home space. Stack saves occupy eight bytes. For example,
   `symbols.inc` reads ECX from `[rsp]` to recover the low dword of a saved
@@ -228,9 +231,9 @@ measures simultaneously live data separately from sparse file offsets.
   seemingly redundant `mov eax,eax` clears the upper half before the OR.
 * The Windows host supplies `LINE_FEED` and `emit_include_name`. The latter
   writes a UTF-16 environment key at `include_variable` in
-  [tables.inc](../source64/tables.inc). The command line and environment
+  [tables.inc](../x86_64/tables.inc). The command line and environment
   cross into the core as UTF-8. Source text and display output are byte
-  streams. [directives.inc](../source64/directives.inc) still splits INCLUDE
+  streams. [directives.inc](../x86_64/directives.inc) still splits INCLUDE
   on semicolons and accepts both slash directions. A future Unix projection
   should review these policies, path construction and file-open semantics.
 * The PE requests OS and subsystem 10.0, a console, large-address awareness,
@@ -273,19 +276,19 @@ encoded copies of it.
 * `reader.inc` emits a name tag, dword length, bytes, two dword hashes
   and a qword cache slot. Preprocessed name and string references use
   one tag byte plus a qword. A context switch is one byte plus a
-  RecognitionContext. Check `assembler.inc`, [console.inc](../source64/console.inc)
-  and [calm.inc](../source64/calm.inc) when changing token sizes.
+  RecognitionContext. Check `assembler.inc`, [console.inc](../x86_64/console.inc)
+  and [calm.inc](../x86_64/calm.inc) when changing token sizes.
 * The evaluation stack uses ExpressionTerm. The compiled expression stream
   uses a dword tag and one or two qword operands, with a lone zero tag at
   the end. Parser operator entries occupy 12 bytes. A saved parenthesis
   link is a four-byte relative position. Review `parse_expression`,
-  `calculate_parsed_expression`, [conditions.inc](../source64/conditions.inc)
+  `calculate_parsed_expression`, [conditions.inc](../x86_64/conditions.inc)
   and `convert_parsed_expression` together.
 * Numeric values begin with a dword length and signed integer bytes.
   Additional polynomial terms carry a qword symbol reference followed by
   a length and coefficient. The reference list ends in a zero qword.
   A dword arithmetic limb and a qword reference can occur consecutively.
-  Keep the carry and sign behavior in [floats.inc](../source64/floats.inc)
+  Keep the carry and sign behavior in [floats.inc](../x86_64/floats.inc)
   and the integer routines when changing address arithmetic.
 * A CALM execution unit has a dword source line and a qword handler.
   `emit_calm_jump` emits another qword for the target. Before resolution
@@ -310,7 +313,7 @@ parallel host would need isolated assembly state per worker.
 ### Native arithmetic and copying
 
 * `c91eee3` replaces sixteen partial dword products and a global scratch
-  accumulator with four full-width products. [floats.inc](../source64/floats.inc)
+  accumulator with four full-width products. [floats.inc](../x86_64/floats.inc)
   rotates each pair of high-first dwords by 32 bits, combines the cross
   products with carry and restores the original ordering. Inputs may
   alias the destination. The original loop also ORs the low halves of
@@ -340,12 +343,12 @@ operations. The wide loops issue VZEROUPPER before returning to legacy
 code. Build with `-i "VECTOR_LIMIT=256"` to cap width. This never forces
 unsupported instructions.
 
-* [reader.inc](../source64/reader.inc) starts with 16 scalar literal
+* [reader.inc](../x86_64/reader.inc) starts with 16 scalar literal
   bytes, then copies simple runs with 16-, 32- or 64-byte loads and
   stores. A quote or byte below space sends the chunk back to scalar
   handling. Tests cover both quotes, escapes, high bytes, control bytes,
   page ends and six ways to terminate a broken string.
-* [floats.inc](../source64/floats.inc) keeps the four-dword mantissa
+* [floats.inc](../x86_64/floats.inc) keeps the four-dword mantissa
   and four rounding bytes. In `number_to_float`, the remaining integer
   bytes contribute one sticky bit. AVX-512 tests sixteen dwords with
   VPTESTMD and KORTESTW. AVX2 uses VPTEST. Qword and byte tails never
@@ -475,7 +478,7 @@ benchmarks below used the corrected builds.
 
 ### Other opportunities
 
-* [map.inc](../source64/map.inc) `create_string_map` starts with four
+* [map.inc](../x86_64/map.inc) `create_string_map` starts with four
   buckets and shifts by CL. The four callers request 10, 12, 10 and 7,
   giving 25,088 qword buckets (196 KiB) before any entries. Measure
   collision chains, startup and resident memory before changing the rule.
@@ -598,7 +601,7 @@ on Win32x64. Padding cost 5.0% and slowed every workload. The production
 layout keeps the eight-byte alignment. The selective trials above
 test the smaller records separately.
 
-**Arena ownership.** [The Windows projection](../source64/windows/system.inc)
+**Arena ownership.** [The Windows projection](../x86_64/windows/system.inc)
 allocates one zero-filled, nonmoving region for the symbol tree if
 requested. Subsequent overflow uses the existing 64 KiB blocks. The
 region is separate from the HeapFree list and is released by VirtualFree.

@@ -10,10 +10,10 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / 'fasmg.exe'
 WIN32X64 = ROOT / 'fasmg-win32x64.exe'
-SOURCE32X64 = ROOT / 'core/source/windows/x64/fasmg.asm'
+SOURCE32X64 = ROOT / 'core/x86_32/windows/x64/fasmg.asm'
 REFERENCE = ROOT / 'core/fasmg.exe'
 HEADERS = ROOT / 'core/examples/x86/include'
-SOURCE64 = ROOT / 'core/source64/windows/fasmg.asm'
+SOURCE64 = ROOT / 'core/x86_64/windows/fasmg.asm'
 
 
 class WindowsHost:
@@ -177,7 +177,7 @@ class WindowsHost:
     def test_build_hosts(self):
         for host in ['linux', 'linux/x64', 'windows']:
             with self.subTest(host=host):
-                self.compare(ROOT / 'core/source' / host / 'fasmg.asm')
+                self.compare(ROOT / 'core/x86_32' / host / 'fasmg.asm')
         binary, _ = self.compare(SOURCE32X64)
         self.assertEqual(binary, WIN32X64.read_bytes())
         binary, _ = self.compare(SOURCE64)

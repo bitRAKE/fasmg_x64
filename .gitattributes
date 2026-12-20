@@ -1,2 +1,2 @@
 # The PE manifest is embedded verbatim.
-core/source64/windows/fasmg.manifest text eol=lf
+core/x86_64/windows/fasmg.manifest text eol=lf

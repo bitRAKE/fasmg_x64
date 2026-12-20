@@ -6,8 +6,8 @@ All source, includes, bootstraps and binaries for both builds are in this checko
 
 | Executable | Windows entry point | Engine |
 | --- | --- | --- |
-| **fasmg.exe** | [core/source64/windows](core/source64/windows/fasmg.asm) | 64-bit internal pointers, UTF-8 paths, ASLR, subsystem 10.0 |
-| **fasmg-win32x64.exe** | [core/source/windows/x64](core/source/windows/x64/fasmg.asm) | Original core with 32-bit pointers, ANSI paths, fixed base, subsystem 6.0 |
+| **fasmg.exe** | [core/x86_64/windows](core/x86_64/windows/fasmg.asm) | 64-bit internal pointers, UTF-8 paths, ASLR, subsystem 10.0 |
+| **fasmg-win32x64.exe** | [core/x86_32/windows/x64](core/x86_32/windows/x64/fasmg.asm) | Original core with 32-bit pointers, ANSI paths, fixed base, subsystem 6.0 |
 
 Use `fasmg.exe` for large assemblies and Unicode paths. Win32x64 is the
 performance baseline for inputs both engines support. The original
@@ -161,10 +161,10 @@ internal data formats, host interface and remaining work. The two AMD64 hosts us
   arenas whose end pointers fit in a dword. The native stack, Windows
   handles, import addresses and file positions are 64-bit.
 
-- The [AMD64 engine](core/source64) uses 64-bit addresses in workspaces,
+- The [AMD64 engine](core/x86_64) uses 64-bit addresses in workspaces,
   symbol trees, expression records, CALM instructions, token caches and
   dispatch tables. The Windows build assembles these sources directly.
-  The [original core](core/source) remains available for systems with
+  The [original core](core/x86_32) remains available for systems with
   tight memory limits.
 - The native core assumes one thread owns the assembly state. It favors
   throughput on modern x64 CPUs with ample RAM. Symbol tables use aligned
@@ -173,7 +173,7 @@ internal data formats, host interface and remaining work. The two AMD64 hosts us
   OS register support before selecting AVX2 or AVX-512F/BW for long
   quoted literals and wide-integer rounding. Baseline AMD64 remains
   supported. The native floating-point format retains 128 mantissa bits.
-- The [Windows host](core/source64/windows) targets the PE32+ console
+- The [Windows host](core/x86_64/windows) targets the PE32+ console
   subsystem 10.0. It requests high-entropy ASLR and NX, with a preferred
   image base of `0x140000000` and DIR64 base relocations. Internal routines
   use a private register convention. Calls into Windows use the Win64 ABI.
