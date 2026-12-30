@@ -1,0 +1,118 @@
+# Zen 4 build and source review
+
+This is an opt-in Windows x64 target for the console and its VT variant. The regular hosts still select their width at startup. The
+fixed hosts assume BMI2, AVX-512F, AVX-512BW and OS-enabled ZMM and opmask
+state. A VM may hide these even on suitable hardware. An unsupported instruction
+can fault, including during a self-build.
+
+## Reproduce from the repository root
+
+```powershell
+.\build.ps1 -Target Zen4
+py -3 tests\check_zen4.py
+py -3 tests\external.py --reference build\fasmg_zen4.exe --jobs 5
+py -3 tests\bench_zen4.py --projects
+py -3 tests\sticky_zen4.py
+```
+
+The console outputs are `build\fasmg_zen4.exe` and `build\fasmg_vt_zen4.exe`.
+The default `All` target never runs these.
+The external suite and `--projects` use the checkouts in [external.py](../../tests/external.py).
+Omit `--projects` for repository-only timings.
+
+## What changes
+
+* [Console entry](../x86_64/windows/fasmg_zen4.asm) and
+  [VT entry](../x86_64/windows/fasmg_vt_zen4.asm) share the existing Windows
+  projection. These builds omit the probe, width byte and width branches. Length and
+  content still decide when to process scalar bytes. Disassembly of both console
+  images found four `BZHI` and five `KMOVQ` instructions
+  in each and no `CPUID` or `XGETBV`. The regular console still contains the probe.
+* [Symbol lookup](../x86_64/symbols_zen4.inc) leaves the tree, full hash, kind,
+  length and pointer checks intact. For 1–64 bytes, form one mask, zero inactive
+  lanes of both loads and test for any unequal byte. This works for unpadded
+  names. On a case-insensitive mismatch the existing translation table compares
+  from byte zero. For longer names use the original string compare with its
+  cursor restoration. Passing arbitrary lengths to `BZHI` would wrap its count
+  at 256. The two distinct full-hash collisions in the tests share a suffix
+  chosen to move them across both 64 and 256 bytes.
+* [Literal scanning](../x86_64/reader_zen4.inc) keeps the first 16 scalar bytes.
+  A vector containing a quote or control byte used to send the entire chunk
+  back through the scalar loop. Now the first set bit determines the prefix
+  to copy and the exact position at which scalar parsing resumes. A masked
+  load zeroes inactive lanes in the last partial block. Zero counts as a control
+  byte, so there is always a stop bit before `BSF`. A full block enters this
+  path only with a nonempty mask. The scalar code still owns escapes and
+  broken strings. A mapped file can end directly before an inaccessible page.
+* [Integer conversion](../x86_64/floats_zen4.inc) keeps the four-dword mantissa
+  and four rounding bytes. After the existing low-bit shortcut, combine two
+  64-byte blocks with `VPORQ` per sticky-bit test. Check an optional 64-byte block
+  and mask the remainder. Counts below 32 use the shared scalar loop. Neither
+  floating-point precision nor the rounding rule changes.
+* [Windows self-host macros](../x86_64/windows/selfhost_zen4.inc) supply the
+  GPR forms of `KMOVQ`. The bundled x86 example uses the mask-to-mask prefix
+  for these forms and the first test image faulted. For `kmovq k1,r10` the
+  adjusted host produces `C4 C1 FB 92 CA`.
+  The example headers remain unchanged.
+
+## Paired measurements
+
+Windows 11, Ryzen 9 7945HX. Each case discards one warm-up pair and alternates
+the first host. The two time columns are median process milliseconds, including
+launch and file I/O. The next three are quartiles of `100 × (Zen4 / portable − 1)`
+computed within each pair. Negative means less elapsed time. The final column
+counts faster Zen 4 runs. Every run checks output file hashes and both diagnostic
+streams outside the timed interval. [Individual pairs](timings_zen4.csv) retain
+order and signed differences. Results describe this machine and these binaries.
+There was no CPU pinning or counter collection.
+
+| Input | Portable ms | Zen 4 ms | Q1 % | Median % | Q3 % | Faster |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| names.asm | 44.13 | 43.80 | -9.07 | -1.32 | +0.23 | 6/9 |
+| mixed-case.asm | 28.79 | 28.43 | -0.90 | -0.36 | -0.20 | 7/9 |
+| literal.asm | 28.32 | 25.81 | -11.88 | -8.43 | -7.55 | 9/9 |
+| escapes.asm | 25.72 | 21.83 | -17.42 | -16.38 | -15.27 | 9/9 |
+| multiply.asm | 204.97 | 205.13 | -0.50 | -0.16 | +0.17 | 5/9 |
+| nested.asm | 234.95 | 234.58 | -0.51 | -0.31 | +0.16 | 6/9 |
+| macros.asm | 72.41 | 71.47 | -3.31 | -0.33 | +1.00 | 5/9 |
+| core/x86_64/windows/fasmg.asm | 548.23 | 536.52 | -2.33 | -1.87 | -1.30 | 8/9 |
+| examples/d3d12/d3d12.asm | 927.94 | 905.48 | -2.47 | -2.42 | -2.31 | 9/9 |
+| tests/vk/everything.asm | 347.68 | 345.45 | -2.67 | -1.29 | -0.56 | 7/9 |
+| fsprite.gbas | 213.71 | 186.91 | -5.63 | -1.61 | -0.34 | 7/9 |
+| Multiply repeat | 206.03 | 204.56 | -1.24 | -0.85 | -0.64 | 14/15 |
+| Sticky bit, bottom | 53.81 | 34.89 | -35.91 | -35.19 | -33.42 | 9/9 |
+| Sticky bit, top | 12.35 | 12.13 | -3.95 | -2.00 | -0.35 | 7/9 |
+
+The first seven cases are generated by [bench_zen4.py](../../tests/bench_zen4.py).
+The next four assemble the same sources with both hosts. Forest Sprite uses the IR backend.
+The multiplication control was repeated with 15 pairs. Its arithmetic is shared, so
+a difference below one percent there shows what code placement and system variation
+can contribute. Names, mixed case and both macro cases show no clear difference: the median is below
+one percent, or the middle half spans zero. Literals and escapes gain most, the
+self-build and D3D12 about two percent.
+
+[sticky_zen4.py](../../tests/sticky_zen4.py) injects a loop into each host
+and checks the low mantissa dword after each of 1,048,576 conversions.
+The bottom case forces a full scan of the same 4,096 discarded bytes on every
+call. The top case exits early. The full scan is cache-hot and unusually long.
+Its gain applies to this reduction alone.
+
+## Other paths examined
+
+| Area | Decision and next useful measurement |
+| --- | --- |
+| `assembler.inc` source snapshots | Tried two unaligned moves per direction (32+16) in place of three 16-byte moves. On 200 invocations of a 180-level macro the paired median changed by +0.33%, with only 3/9 faster. Retain the original layout and moves. |
+| `symbols.inc` short copies, `assembler.inc` symbolic comparisons, `floats.inc` products | A trial combined overlapping end copies at 16/32/64 bytes, forward vector equality in place of backwards string compares, and `MULX` with two ADX carry chains. Against the selected fixed build the Windows self-build took +2.49% and the multiply control −0.01% across five pairs. Discarded as a group. No individual effect can be assigned from this trial. |
+| `reader.inc` hashing, `map.inc` and namespace traversal | The two hashes advance serially per byte. Replacing the hash would also change collision lists and traversal. First measure name lengths, pointer hits and list depth with counters in a separate instrumented build. |
+| `calm.inc` and `directives.inc` pattern matching | Exact matches often finish at pointer, length or hash checks. Count how many reach byte comparison before duplicating the masked name kernel. A case-folded compare must preserve the translation table and mismatch path. |
+| `expressions.inc` and output copies | A copy may have live caller registers, overlapping storage or a required end cursor. Measure the size distribution separately for each contract. Large sequential output also includes allocation and file writes. |
+
+## Checks
+
+Both consoles reproduce themselves byte for byte. Both portable consoles rebuilt
+identically to the checked-in images. The host suite exercises mapped end-of-file
+tails of every mask length, both full-hash collisions and names through 512 bytes,
+and checks exact ties and sticky bits for 1–320 discarded bytes. The external
+comparison passed all 59 PSDK, Vulkan and gBASIC cases. A differential
+fuzz run against the portable console agreed on all 1,863 generated programs. All 17 hang-suite
+outcomes agreed as well.

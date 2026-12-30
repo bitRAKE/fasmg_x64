@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$Bootstrap,
-    [ValidateSet('All', 'Native', 'NativeVT', 'Win32x64')]
+    [ValidateSet('All', 'Native', 'NativeVT', 'Win32x64', 'Zen4')]
     [string]$Target = 'All'
 )
 
@@ -63,6 +63,13 @@ try {
         @('NativeVT', 'core\x86_64\windows\fasmg_vt.asm', 'fasmg-vt.exe'),
         @('Win32x64', 'core\x86_32\windows\x64\fasmg.asm', 'fasmg-win32x64.exe')
     ) | Where-Object { $Target -in 'All', $_[0] })
+    # This target runs the new binary during the self-build. Keep it opt-in.
+    if ($Target -eq 'Zen4') {
+        $hosts = @(
+            @('Native_zen4', 'core\x86_64\windows\fasmg_zen4.asm', 'build\fasmg_zen4.exe'),
+            @('NativeVT_zen4', 'core\x86_64\windows\fasmg_vt_zen4.asm', 'build\fasmg_vt_zen4.exe')
+        )
+    }
     # Finish every requested build before replacing any executable.
     foreach ($item in $hosts) { Build-FasmgHost $item[0] $item[1] }
     foreach ($item in $hosts) {

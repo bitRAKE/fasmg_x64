@@ -264,6 +264,8 @@ class Windows32x64(WindowsHost, unittest.TestCase):
 
 class WindowsAMD64(WindowsHost, unittest.TestCase):
     host = NATIVE
+    source = SOURCE64
+    profile = ()
 
     def test_growing_output_table(self):
         # Fill several commit regions and reuse their definitions on pass 2.
@@ -275,7 +277,7 @@ class WindowsAMD64(WindowsHost, unittest.TestCase):
     def test_mapped_sources(self):
         self.assertIn(b'Usage:', self.run_assembler('-mx', code=1).stdout)
         probe = self.work / 'mapped.exe'
-        self.run_assembler('-i', 'VERIFY_MAPPING = 1', SOURCE64, probe)
+        self.run_assembler('-i', 'VERIFY_MAPPING = 1', self.source, probe)
         src = self.work / 'mapped.asm'
         out = self.work / 'mapped.bin'
         # End the view exactly on a page. Exercise every one-byte lookahead
@@ -293,8 +295,8 @@ class WindowsAMD64(WindowsHost, unittest.TestCase):
                 self.assertEqual((result.stdout, result.stderr), (ref.stdout, ref.stderr))
                 if not code:
                     self.assertEqual(out.read_bytes(), expected)
-        self.run_assembler('-M', SOURCE64, out, exe=probe)
-        self.assertEqual(out.read_bytes(), NATIVE.read_bytes())
+        self.run_assembler('-M', self.source, out, exe=probe)
+        self.assertEqual(out.read_bytes(), self.host.read_bytes())
 
     def test_vector_dispatch(self):
         # Inspect the 128-bit result directly. Output conversion to binary64
@@ -324,7 +326,7 @@ class WindowsAMD64(WindowsHost, unittest.TestCase):
         mov byte [rsi+rbx+7],0
         mov byte [rsi+rbx+23],0
         inc ebx
-        cmp ebx,140
+        cmp ebx,320
         jbe next_length
         jmp tails_checked
     bad_rounding:
@@ -333,24 +335,24 @@ class WindowsAMD64(WindowsHost, unittest.TestCase):
         """
         asm = self.work / 'vector.asm'
         asm.write_text(SOURCE64.read_text().replace(hook, harness + hook).replace(
-            "  include '../variables.inc'", "  include '../variables.inc'\n  tail_input rb 164"))
+            "  include '../variables.inc'", "  include '../variables.inc'\n  tail_input rb 344"))
         (self.work / 'fasmg.manifest').write_bytes(SOURCE64.with_suffix('.manifest').read_bytes())
         src = self.work / 'literal.asm'
         src.write_bytes(b"db '" + b"x"*4096 + b"''y'")
-        for width in (128, 256, 512):
+        for width in ((None,) if self.profile else (128, 256, 512)):
             with self.subTest(width=width):
                 probe = self.work / f'vector{width}.exe'
-                self.run_assembler('-i', f'VECTOR_LIMIT={width}', '-i', f'VERIFY_VECTOR={width}',
-                                   asm, probe, include=SOURCE64.parent)
+                options = self.profile or ('-i', f'VECTOR_LIMIT={width}', '-i', f'VERIFY_VECTOR={width}')
+                self.run_assembler(*options, asm, probe, include=SOURCE64.parent)
                 out = self.work / f'vector{width}.bin'
                 result = subprocess.run([probe, '-n', src, out], timeout=30, capture_output=True)
-                if result.returncode == 5 and width > 128:
+                if result.returncode == 5 and width and width > 128:
                     self.skipTest(f'{width}-bit path unavailable on this host')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(out.read_bytes(), b'x'*4096 + b"'y")
 
     def test_image(self):
-        image = NATIVE.read_bytes()
+        image = self.host.read_bytes()
         def read(fmt, offset):
             return struct.unpack_from('<' + fmt, image, offset)
 
@@ -406,9 +408,9 @@ class WindowsAMD64(WindowsHost, unittest.TestCase):
         # The probe rejects its preferred base and low image/heap addresses.
         probe = self.work / 'probe.exe'
         rebuilt = self.work / 'rebuilt.exe'
-        self.run_assembler('-i', 'VERIFY_HIGH_ADDRESSES = 1', SOURCE64, probe)
-        self.run_assembler(SOURCE64, rebuilt, exe=probe)
-        self.assertEqual(rebuilt.read_bytes(), NATIVE.read_bytes())
+        self.run_assembler('-i', 'VERIFY_HIGH_ADDRESSES = 1', self.source, probe)
+        self.run_assembler(self.source, rebuilt, exe=probe)
+        self.assertEqual(rebuilt.read_bytes(), self.host.read_bytes())
         literal = self.work / 'float.asm'
         literal.write_text('dq (-85.95224645e-39) + (-98.14005730e10)')
         self.run_assembler(literal, 'float.bin', exe=probe)
@@ -480,7 +482,7 @@ class WindowsAMD64(WindowsHost, unittest.TestCase):
         source.write_text(text.replace(hook, harness + hook))
         (self.work / 'fasmg.manifest').write_bytes(SOURCE64.with_suffix('.manifest').read_bytes())
         exe = self.work / 'capacity.exe'
-        self.run_assembler(source, exe, include=SOURCE64.parent)
+        self.run_assembler(*self.profile, source, exe, include=SOURCE64.parent)
         for mode in (1, 2, 3, 4):
             result = self.run_assembler(f'-p{mode}', source, 'unused.bin', code=3, exe=exe)
             self.assertIn(b'not enough memory', result.stderr)
@@ -595,9 +597,9 @@ class WindowsAMD64(WindowsHost, unittest.TestCase):
         # with junk and stops when data exceeds the space it asked for.
         probe = self.work / 'memory.exe'
         out = self.work / 'memory.bin'
-        self.run_assembler('-i', 'VERIFY_MEMORY = 1', SOURCE64, probe)
-        self.run_assembler(SOURCE64, out, exe=probe)
-        self.assertEqual(out.read_bytes(), NATIVE.read_bytes())
+        self.run_assembler('-i', 'VERIFY_MEMORY = 1', self.source, probe)
+        self.run_assembler(self.source, out, exe=probe)
+        self.assertEqual(out.read_bytes(), self.host.read_bytes())
         for name in ('win64avx.asm', 'life.asm', 'mandel.asm'):
             with self.subTest(name=name):
                 src = HEADERS.parent / name
@@ -613,7 +615,7 @@ class WindowsAMD64(WindowsHost, unittest.TestCase):
                        'load x:34 from v:0\ncalminstruction c\n emit 2, 70000\n'
                        ' emit 2, "long"\nend calminstruction\nc\nif x\n err "junk"\nend if\n')
         runs = {self.run_assembler('-e99', src, exe=exe, code=2).stderr
-                for exe in (NATIVE, probe) for _ in range(3)}
+                for exe in (self.host, probe) for _ in range(3)}
         self.assertEqual(len(runs), 1)
         self.assertNotIn(b'junk', runs.pop())
 

@@ -336,7 +336,8 @@ parallel host would need isolated assembly state per worker.
 
 ### CPU dispatch and long quoted strings
 
-The host selects a width once. CPUID leaf 1 must advertise AVX and
+The [separate Zen 4 build](audit_zen4.md) fixes the ISA at assembly time.
+The portable host selects a width once. CPUID leaf 1 must advertise AVX and
 OSXSAVE before XGETBV. XCR0 bits 1 and 2 and leaf 7 AVX2 permit 32
 bytes. XCR0 mask `0xe6` and AVX512F plus AVX512BW permit 64 bytes.
 See the [Intel architecture manual](https://cdrdv2-public.intel.com/843827/253665-sdm-vol-1-dec-24.pdf#page=386).
@@ -357,7 +358,7 @@ unsupported instructions.
   VPTESTMD and KORTESTW. AVX2 uses VPTEST. Qword and byte tails never
   read beyond the input. The first nonzero block suffices. The dispatch
   probe checks exact ties and a low set bit at every length from 1 to
-  140 discarded bytes, directly in the internal result at each supported
+  320 discarded bytes, directly in the internal result at each supported
   width. A 512-bit mantissa would change the rounding contract.
 * Single-value add, normalize, multiply and divide have carry or remainder
   dependencies. Preserve the existing order. BMI2 MULX and ADX dual

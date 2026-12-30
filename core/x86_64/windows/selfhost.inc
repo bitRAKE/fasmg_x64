@@ -1,6 +1,9 @@
 include '../../examples/x86/include/x64.inc'
 include '../../examples/x86/include/ext/xsave.inc'
 include '../../examples/x86/include/ext/avx512bw.inc'
+if defined FASMG_ZEN4
+	include 'selfhost_zen4.inc'
+end if
 
 macro struct? name
 	macro ends?!

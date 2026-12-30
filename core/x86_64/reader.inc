@@ -251,6 +251,9 @@ tokenize_source:
 	; Long literal. A token starts with room for all remaining source
 	; bytes plus overhead. Only doubled delimiters can shorten the copy.
 	; Bound the entire load, including on the last page of a view.
+    if defined FASMG_ZEN4
+	include 'reader_zen4.inc'
+    else
 	lea	r9,[r11-16]
 	movzx	eax,dl
 	cmp	[vector_bytes],32
@@ -328,6 +331,7 @@ tokenize_source:
 	add	rsi,16
 	add	rcx,16
 	jmp	copy_literal_block
+    end if
     broken_string:
 	mov	byte [rdi-5],27h
     finish_string_token:

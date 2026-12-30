@@ -36,7 +36,9 @@ system_init:
 	mov	[timestamp],rax
 	retn
 
-  include '../vectors.inc'
+  if ~ defined FASMG_ZEN4
+    include '../vectors.inc'
+  end if
 
 get_timestamp:
 	mov	eax,dword [timestamp]

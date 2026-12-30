@@ -30,12 +30,16 @@ section '.text' code readable executable
   start:
 
 	call	system_init
+    if defined FASMG_ZEN4
+	assert ~ defined VECTOR_LIMIT & ~ defined VERIFY_VECTOR
+    else
 	call	select_vector_width
-    if defined VERIFY_VECTOR
+      if defined VERIFY_VECTOR
 	cmp	[vector_bytes],VERIFY_VECTOR shr 3
 	je	vector_verified
 	winapi	ExitProcess,5
       vector_verified:
+      end if
     end if
 
 	call	get_arguments
@@ -548,7 +552,9 @@ section '.bss' readable writeable
   arena_bytes dd ?
   use_large_pages db ?
   map_sources db ?
-  vector_bytes db ?
+  if ~ defined FASMG_ZEN4
+    vector_bytes db ?
+  end if
   align 8
   memory dq ?
   stdout dq ?

@@ -86,12 +86,23 @@ py -3 tests\fuzz.py --memory
 py -3 tests\defects.py --history --patched
 ```
 
-The default target builds all three executables. Use `-Target Native`,
+The default target builds the three portable executables. Use `-Target Native`,
 `-Target NativeVT` or `-Target Win32x64` to build just one. Running `.\build.ps1` without
 `-Bootstrap` starts from the bundled Win32 executable. Either AMD64
 executable also works as the bootstrap. The script checks the PE header
 for each host and requires a byte-identical self-build before replacing
 the requested executables. No SDK, external headers or network are needed.
+
+### Fixed Zen 4 target
+
+On Windows x64 with BMI2, AVX-512F/BW and OS-enabled opmask and ZMM state,
+use `.\build.ps1 -Target Zen4`. It **executes** the new hosts to check
+self-assembly. It leaves `build\fasmg_zen4.exe` and `build\fasmg_vt_zen4.exe`
+beside the intermediate builds. `All` excludes these. There is no runtime
+feature check or fallback in either image. See the
+[measurements and source review](core/docs/audit_zen4.md).
+
+### Regression checks
 
 Python 3 tests run both AMD64 hosts against the Win32 reference on the
 bundled examples, five host builds, arithmetic, deep macros, hash

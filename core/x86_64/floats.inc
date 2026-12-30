@@ -66,13 +66,16 @@ number_to_float:
 	jz	unsigned_tail_ready
 	jc	unsigned_short_tail
 	; RCX low bytes below the four rounding bytes contribute just
-	; one sticky bit. AL already holds its original low bit. Neither
-	; wide path changes the representation or rounds a second time.
+	; one sticky bit. AL already holds its original low bit. Keep the
+	; representation and round only once.
 	test	al,1
 	jnz	unsigned_tail_ready
 	lea	rbx,[rsi-4]
 	cmp	ecx,32
 	jb	tail_qwords
+    if defined FASMG_ZEN4
+	include 'floats_zen4.inc'
+    else
 	cmp	[vector_bytes],32
 	jb	tail_qwords
 	je	tail_ymm
@@ -99,6 +102,7 @@ number_to_float:
 	jae	tail_ymm
     tail_vector_done:
 	vzeroupper
+    end if
     tail_qwords:
 	cmp	ecx,8
 	jb	tail_bytes

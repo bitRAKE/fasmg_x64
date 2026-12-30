@@ -332,11 +332,15 @@ scan_namespace:
 	cmp	al,NAME_ABSTRACT
 	je	next_foliage_branch
 	jrcxz	scan_symbol_branch
+    if defined FASMG_ZEN4
+	include 'symbols_zen4.inc'
+    else
 	repe	cmpsb
 	jne	names_not_identical
 	mov	rsi,rdi
 	mov	rcx,[rbx+SymbolTree_Foliage.name_length]
 	sub	rsi,rcx
+    end if
 	and	[name_volatile],0
 	mov	rdx,[name_token]
 	test	rdx,rdx
